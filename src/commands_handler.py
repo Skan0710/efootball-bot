@@ -307,7 +307,9 @@ HELP_COMMANDS = [
     {"name": "/rivalry <p1> <p2>", "category": "Player Profiles", "desc": "Grudge match record when two players clashed on opposing teams."},
 
     # Leaderboards & Rankings
-    {"name": "/leaderboard [stat]", "category": "Leaderboards", "desc": "Server rankings for goals, assists, G/A, wins, clean sheets, and rating."},
+    {"name": "/leaderboard [stat]", "category": "Leaderboards", "desc": "Combined server rankings for goals, assists, G/A, wins, clean sheets, and rating."},
+    {"name": "/2v2leaderboard [stat]", "category": "Leaderboards", "desc": "2v2-only rankings (4-player matches) across all leaderboard categories."},
+    {"name": "/3v3leaderboard [stat]", "category": "Leaderboards", "desc": "3v3-only rankings (6-player matches) across all leaderboard categories."},
     {"name": "/leaders", "category": "Leaderboards", "desc": "Snapshot of the #1 ranked player in every statistical category."},
     {"name": "/tierlist", "category": "Leaderboards", "desc": "Display a visual tier list (S/A/B/C) ranking all server players."},
     {"name": "/hall-of-fame", "category": "Leaderboards", "desc": "View all-time club records, biggest wins, and single-match records."},
@@ -1908,11 +1910,8 @@ async def handle_pasted_match_message(
     config: BotConfig,
     excel_manager: ExcelManager,
 ) -> None:
-    """Handles screenshots pasted directly into the channel via Ctrl+V (Admins only)."""
+    """Handles screenshots pasted directly into the channel via Ctrl+V."""
     if not attachments:
-        return
-
-    if not is_member_admin(message.author, config):
         return
 
     temp_dir = Path(tempfile.gettempdir()) / "efootball_ocr"
@@ -2075,13 +2074,6 @@ def register_commands(
         err = check_guild_and_channel(interaction, config)
         if err:
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
-            return
-
-        if not is_user_admin(interaction, config):
-            await interaction.response.send_message(
-                "❌ Only server administrators can add match records.",
-                ephemeral=True,
-            )
             return
 
         # Check that at least one image source was provided
@@ -2264,13 +2256,6 @@ def register_commands(
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return
 
-        if not is_user_admin(interaction, config):
-            await interaction.response.send_message(
-                "❌ Only server administrators can add match records.",
-                ephemeral=True,
-            )
-            return
-
         modal = AddMatchTextModal(excel_manager=excel_manager, config=config)
         await interaction.response.send_modal(modal)
 
@@ -2440,31 +2425,26 @@ def register_commands(
             ephemeral=True,
         )
 
-    # 3. /leaderboard
-    @tree.command(
-        name="leaderboard",
-        description="Display group leaderboard rankings for a selected performance category.",
-    )
-    @app_commands.describe(category="Ranking category to sort players by")
-    @app_commands.choices(
-        category=[
-            app_commands.Choice(name="Goals", value=LeaderboardCategory.GOALS.value),
-            app_commands.Choice(name="Assists", value=LeaderboardCategory.ASSISTS.value),
-            app_commands.Choice(name="G/A (Goals + Assists)", value=LeaderboardCategory.GA.value),
-            app_commands.Choice(name="Wins", value=LeaderboardCategory.WINS.value),
-            app_commands.Choice(name="Losses", value=LeaderboardCategory.LOSSES.value),
-            app_commands.Choice(name="Win rate", value=LeaderboardCategory.WIN_RATE.value),
-            app_commands.Choice(name="Matches played", value=LeaderboardCategory.MATCHES_PLAYED.value),
-            app_commands.Choice(name="GPG (Goals Per Game)", value=LeaderboardCategory.GPG.value),
-            app_commands.Choice(name="APG (Assists Per Game)", value=LeaderboardCategory.APG.value),
-            app_commands.Choice(name="GAPG (G/A Per Game)", value=LeaderboardCategory.GAPG.value),
-            app_commands.Choice(name="Hattrick (3+ goals in a game)", value=LeaderboardCategory.HATTRICK.value),
-            app_commands.Choice(name="Clean Sheets (0 goals conceded)", value=LeaderboardCategory.CLEAN_SHEETS.value),
-        ]
-    )
-    async def leaderboard(
+    # 3. /leaderboard, /2v2leaderboard, /3v3leaderboard
+    LEADERBOARD_CHOICES = [
+        app_commands.Choice(name="Goals", value=LeaderboardCategory.GOALS.value),
+        app_commands.Choice(name="Assists", value=LeaderboardCategory.ASSISTS.value),
+        app_commands.Choice(name="G/A (Goals + Assists)", value=LeaderboardCategory.GA.value),
+        app_commands.Choice(name="Wins", value=LeaderboardCategory.WINS.value),
+        app_commands.Choice(name="Losses", value=LeaderboardCategory.LOSSES.value),
+        app_commands.Choice(name="Win rate", value=LeaderboardCategory.WIN_RATE.value),
+        app_commands.Choice(name="Matches played", value=LeaderboardCategory.MATCHES_PLAYED.value),
+        app_commands.Choice(name="GPG (Goals Per Game)", value=LeaderboardCategory.GPG.value),
+        app_commands.Choice(name="APG (Assists Per Game)", value=LeaderboardCategory.APG.value),
+        app_commands.Choice(name="GAPG (G/A Per Game)", value=LeaderboardCategory.GAPG.value),
+        app_commands.Choice(name="Hattrick (3+ goals in a game)", value=LeaderboardCategory.HATTRICK.value),
+        app_commands.Choice(name="Clean Sheets (0 goals conceded)", value=LeaderboardCategory.CLEAN_SHEETS.value),
+    ]
+
+    async def _execute_leaderboard_command(
         interaction: discord.Interaction,
         category: app_commands.Choice[str],
+        mode: str = "combined",
     ) -> None:
         err = check_guild_and_channel(interaction, config)
         if err:
@@ -2473,12 +2453,46 @@ def register_commands(
 
         await interaction.response.defer()
 
-        records = await excel_manager.get_leaderboard_from_sheet()
-        if not records:
-            await interaction.followup.send(
-                "📋 No match statistics have been recorded yet in Excel. Use `/add-match-image` or `/add-match-text` to record a match!",
-            )
-            return
+        if mode in ("2v2", "3v3"):
+            required_players = 4 if mode == "2v2" else 6
+            all_matches = await excel_manager.get_all_matches()
+            filtered_matches = [m for m in all_matches if len(m.player_stats) == required_players]
+            if not filtered_matches:
+                await interaction.followup.send(
+                    f"📋 No {mode} matches ({required_players} players) have been recorded yet.",
+                )
+                return
+            flat_stats = [p for m in filtered_matches for p in m.player_stats]
+            aggregates = calculate_player_aggregates(flat_stats, matches=filtered_matches)
+            records = [
+                {
+                    "player": rec.player,
+                    "matches_played": rec.matches_played,
+                    "goals": rec.goals,
+                    "assists": rec.assists,
+                    "ga": rec.ga,
+                    "hattricks": rec.hattricks,
+                    "clean_sheets": rec.clean_sheets,
+                    "wins": rec.wins,
+                    "losses": rec.losses,
+                    "draws": rec.draws,
+                    "win_rate": rec.win_rate,
+                    "loss_rate": rec.loss_rate,
+                    "gpg": rec.gpg,
+                    "apg": rec.apg,
+                    "gapg": rec.gapg,
+                }
+                for rec in aggregates.values()
+            ]
+            title_prefix = f"📊 {mode.upper()} Leaderboard"
+        else:
+            records = await excel_manager.get_leaderboard_from_sheet()
+            if not records:
+                await interaction.followup.send(
+                    "📋 No match statistics have been recorded yet in Excel. Use `/add-match-image` or `/add-match-text` to record a match!",
+                )
+                return
+            title_prefix = "📊 Co-op Leaderboard"
 
         raw_val = category.value if hasattr(category, "value") else str(category)
         cat_enum = LeaderboardCategory.from_str(raw_val)
@@ -2516,7 +2530,7 @@ def register_commands(
             records.sort(key=lambda r: (r["goals"], r["assists"]), reverse=True)
 
         embed = discord.Embed(
-            title=f"📊 Co-op Leaderboard — {cat_enum.value}",
+            title=f"{title_prefix} — {cat_enum.value}",
             color=discord.Color.gold(),
             timestamp=datetime.now(),
         )
@@ -2562,6 +2576,42 @@ def register_commands(
         embed.description = "\n\n".join(lines)
         embed.set_footer(text=f"Total registered teammates: {len(records)} • Sorted by {cat_enum.value}")
         await interaction.followup.send(embed=embed)
+
+    @tree.command(
+        name="leaderboard",
+        description="Display combined group leaderboard rankings for a selected performance category.",
+    )
+    @app_commands.describe(category="Ranking category to sort players by")
+    @app_commands.choices(category=LEADERBOARD_CHOICES)
+    async def leaderboard(
+        interaction: discord.Interaction,
+        category: app_commands.Choice[str],
+    ) -> None:
+        await _execute_leaderboard_command(interaction, category, mode="combined")
+
+    @tree.command(
+        name="2v2leaderboard",
+        description="Display 2v2-only (4-player matches) leaderboard rankings for a selected category.",
+    )
+    @app_commands.describe(category="Ranking category to sort players by")
+    @app_commands.choices(category=LEADERBOARD_CHOICES)
+    async def leaderboard_2v2(
+        interaction: discord.Interaction,
+        category: app_commands.Choice[str],
+    ) -> None:
+        await _execute_leaderboard_command(interaction, category, mode="2v2")
+
+    @tree.command(
+        name="3v3leaderboard",
+        description="Display 3v3-only (6-player matches) leaderboard rankings for a selected category.",
+    )
+    @app_commands.describe(category="Ranking category to sort players by")
+    @app_commands.choices(category=LEADERBOARD_CHOICES)
+    async def leaderboard_3v3(
+        interaction: discord.Interaction,
+        category: app_commands.Choice[str],
+    ) -> None:
+        await _execute_leaderboard_command(interaction, category, mode="3v3")
 
     # 4. /record
     @tree.command(

@@ -81,6 +81,8 @@ def test_command_registration_names(test_config: BotConfig, tmp_path: Path) -> N
         "help",
         "individual-record",
         "highlights",
+        "2v2leaderboard",
+        "3v3leaderboard",
         "Reply as Bot",
     }
     assert registered_names == expected_commands
@@ -140,10 +142,8 @@ def test_is_user_admin_check(test_config: BotConfig) -> None:
 
 
 @pytest.mark.asyncio
-async def test_non_admin_blocked_from_add_edit_delete_and_paste(test_config: BotConfig, tmp_path: Path) -> None:
-    """Verifies normal members cannot add, edit, paste-submit, or delete matches."""
-    from commands_handler import handle_pasted_match_message
-
+async def test_non_admin_blocked_from_edit_and_delete_but_can_add(test_config: BotConfig) -> None:
+    """Verifies normal members can add matches, while edit/delete remain admin-only."""
     bot = EFootballBot(test_config)
     cmd_map = {cmd.name: cmd for cmd in bot.tree.get_commands()}
 
@@ -159,11 +159,11 @@ async def test_non_admin_blocked_from_add_edit_delete_and_paste(test_config: Bot
         inter.user = member
         inter.response = MagicMock()
         inter.response.send_message = AsyncMock()
+        inter.response.send_modal = AsyncMock()
         return inter
 
+    # Edit and delete commands remain restricted to admins
     for cmd_name, kwargs in [
-        ("add-match-image", {}),
-        ("add-match-text", {}),
         ("edit-match", {"match_id": "M-ANY"}),
         ("delete-match", {"match_id": "M-ANY", "password": test_config.delete_password}),
         ("delete-latest", {"password": test_config.delete_password}),
@@ -176,15 +176,15 @@ async def test_non_admin_blocked_from_add_edit_delete_and_paste(test_config: Bot
         assert "administrator" in msg.lower() or "permission" in msg.lower()
         assert inter.response.send_message.call_args[1]["ephemeral"] is True
 
-    # Direct Ctrl+V paste by non-admin should be ignored without downloading/replying
-    mock_msg = MagicMock(spec=discord.Message)
-    mock_msg.author = member
-    mock_msg.reply = AsyncMock()
-    mock_att = MagicMock(spec=discord.Attachment)
-    mock_att.save = AsyncMock()
-    await handle_pasted_match_message(mock_msg, [mock_att], test_config, ExcelManager(tmp_path / "wb.xlsx"))
-    mock_att.save.assert_not_called()
-    mock_msg.reply.assert_not_called()
+    # Normal members CAN invoke /add-match-text (opens modal) and /add-match-image (reaches input check, not admin block)
+    inter_text = _make_non_admin_inter()
+    await cmd_map["add-match-text"].callback(inter_text)
+    inter_text.response.send_modal.assert_awaited_once()
+
+    inter_img = _make_non_admin_inter()
+    await cmd_map["add-match-image"].callback(inter_img)
+    inter_img.response.send_message.assert_awaited_once()
+    assert "attach an image" in inter_img.response.send_message.call_args[0][0].lower()
 
 
 @pytest.mark.asyncio
@@ -1827,6 +1827,81 @@ def test_highlights_image_rendering() -> None:
     img = Image.open(buf)
     assert img.size == (760, 360)
     assert img.format == "PNG"
+
+
+@pytest.mark.asyncio
+async def test_separate_2v2_3v3_and_combined_leaderboards(test_config: BotConfig) -> None:
+    """Verifies /2v2leaderboard (4 players), /3v3leaderboard (6 players), and /leaderboard (combined)."""
+    bot = EFootballBot(test_config)
+    # Save one 2v2 match (4 players: Suri 2G, Skan 0G, Annie 1G, Jonny 0G)
+    await bot.excel_manager.save_match(
+        MatchRecord(
+            match_id="M-LB-2V2",
+            date="2026-11-29 01:00:00",
+            result=MatchResult.HOME_WIN,
+            submitted_by="Admin",
+            notes="Score: Suri & Skan 2 - 1 Annie & Jonny (Home Win)",
+            player_stats=[
+                PlayerStat(player="Suri", goals=2, assists=0, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Skan", goals=0, assists=2, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Annie", goals=1, assists=0, result=MatchResult.AWAY_WIN),
+                PlayerStat(player="Jonny", goals=0, assists=1, result=MatchResult.AWAY_WIN),
+            ],
+        )
+    )
+    # Save one 3v3 match (6 players: Lilly 3G, Suri 1G, Azlan 0G, Skan 1G, Annie 0G, Roshan 0G)
+    await bot.excel_manager.save_match(
+        MatchRecord(
+            match_id="M-LB-3V3",
+            date="2026-11-29 01:15:00",
+            result=MatchResult.HOME_WIN,
+            submitted_by="Admin",
+            notes="Score: Lilly & Suri & Azlan 4 - 1 Skan & Annie & Roshan (Home Win)",
+            player_stats=[
+                PlayerStat(player="Lilly", goals=3, assists=0, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Suri", goals=1, assists=2, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Azlan", goals=0, assists=1, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Skan", goals=1, assists=0, result=MatchResult.AWAY_WIN),
+                PlayerStat(player="Annie", goals=0, assists=1, result=MatchResult.AWAY_WIN),
+                PlayerStat(player="Roshan", goals=0, assists=0, result=MatchResult.AWAY_WIN),
+            ],
+        )
+    )
+
+    cmd_map = {cmd.name: cmd for cmd in bot.tree.get_commands()}
+    goals_choice = app_commands.Choice(name="Goals", value="Goals")
+
+    async def _run_lb(cmd_name: str) -> discord.Embed:
+        inter = MagicMock(spec=discord.Interaction)
+        inter.guild_id = test_config.guild_id
+        inter.channel_id = test_config.allowed_channel_id
+        inter.response = MagicMock()
+        inter.response.defer = AsyncMock()
+        inter.followup = MagicMock()
+        inter.followup.send = AsyncMock()
+        await cmd_map[cmd_name].callback(inter, goals_choice)
+        return inter.followup.send.call_args[1]["embed"]
+
+    # 2v2: Suri=2, Annie=1, Lilly should NOT be present
+    emb_2v2 = await _run_lb("2v2leaderboard")
+    assert "2V2 Leaderboard" in emb_2v2.title
+    assert "**Suri** — **2** goals" in emb_2v2.description
+    assert "Lilly" not in emb_2v2.description
+
+    # 3v3: Lilly=3, Suri=1, Jonny should NOT be present
+    emb_3v3 = await _run_lb("3v3leaderboard")
+    assert "3V3 Leaderboard" in emb_3v3.title
+    assert "**Lilly** — **3** goals" in emb_3v3.description
+    assert "**Suri** — **1** goals" in emb_3v3.description
+    assert "Jonny" not in emb_3v3.description
+
+    # Combined: Suri=3, Lilly=3, both Jonny and Roshan present
+    emb_all = await _run_lb("leaderboard")
+    assert "Co-op Leaderboard" in emb_all.title
+    assert "**Suri** — **3** goals" in emb_all.description
+    assert "**Lilly** — **3** goals" in emb_all.description
+    assert "Jonny" in emb_all.description
+    assert "Roshan" in emb_all.description
 
 
 
