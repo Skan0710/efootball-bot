@@ -333,6 +333,32 @@ HELP_COMMANDS = [
 ]
 
 
+HELP_CATEGORY_ALIASES = {
+    "logging": "match logging",
+    "matches": "match history",
+    "players": "player profiles",
+    "leaderboards": "leaderboards",
+    "tactics": "tactics & predictions",
+    "utility": "utilities",
+}
+
+
+def filter_help_commands(
+    commands_list: Optional[List[dict]] = None,
+    category: Optional[str] = None,
+) -> List[dict]:
+    """Filters HELP_COMMANDS by category choice key or substring."""
+    raw_list = commands_list if commands_list is not None else HELP_COMMANDS
+    raw_cat = category.value if hasattr(category, "value") else category
+    cat_key = (raw_cat or "all").lower().strip()
+    if cat_key == "all":
+        return list(raw_list)
+
+    target = HELP_CATEGORY_ALIASES.get(cat_key, cat_key.rstrip("s"))
+    filtered = [c for c in raw_list if target in c["category"].lower() or cat_key in c["category"].lower()]
+    return filtered if filtered else list(raw_list)
+
+
 def build_help_page_embed(
     commands_list: Optional[List[dict]] = None,
     page_index: int = 0,
@@ -340,16 +366,7 @@ def build_help_page_embed(
     category: Optional[str] = None,
 ) -> discord.Embed:
     """Builds an enhanced, spaced 5-commands-per-page guide embed for /help."""
-    raw_list = commands_list if commands_list is not None else HELP_COMMANDS
-    cat_key = (category or "all").lower().strip()
-
-    if cat_key != "all":
-        key = cat_key.rstrip("s")
-        filtered = [c for c in raw_list if key in c["category"].lower() or cat_key in c["category"].lower()]
-        if not filtered:
-            filtered = raw_list
-    else:
-        filtered = raw_list
+    filtered = filter_help_commands(commands_list, category)
 
     total_cmds = len(filtered)
     total_pages = max(1, (total_cmds + page_size - 1) // page_size)
@@ -4185,8 +4202,7 @@ def register_commands(
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return
 
-        cat_key = (category or "all").lower().strip()
-        filtered = [c for c in HELP_COMMANDS if cat_key in c["category"].lower()] if cat_key != "all" else HELP_COMMANDS
+        filtered = filter_help_commands(HELP_COMMANDS, category)
         view = HelpPaginationView(filtered, author_id=interaction.user.id, page_size=5)
         embed = view.build_current_page_embed()
         if view.total_pages > 1:

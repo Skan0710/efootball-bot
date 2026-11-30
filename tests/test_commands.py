@@ -1722,11 +1722,20 @@ def test_build_help_embed_overview_and_categories() -> None:
     assert "#5." in val
     assert "#6." not in val
 
-    # Filtered by category
-    embed_players = build_help_embed("players")
-    assert "Command Guide" in embed_players.title
-    assert len(embed_players.fields) == 1
-    assert "/record" in embed_players.fields[0].value
+    # Filtered by category (every slash command choice should filter accurately)
+    for cat_key, expected_cmd in [
+        ("logging", "/add-match-image"),
+        ("matches", "/highlights"),
+        ("players", "/record"),
+        ("leaderboards", "/2v2leaderboard"),
+        ("tactics", "/fair-teams"),
+        ("utility", "/help"),
+    ]:
+        embed_cat = build_help_embed(cat_key)
+        assert "Command Guide" in embed_cat.title
+        assert len(embed_cat.fields) == 1
+        assert "of 40)" not in embed_cat.fields[0].name
+        assert expected_cmd in embed_cat.fields[0].value
 
 
 def test_build_individual_record_embed() -> None:
