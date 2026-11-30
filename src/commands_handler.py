@@ -993,6 +993,180 @@ class EditStatsModal(discord.ui.Modal, title="Edit Match Players, Stats & Result
         await interaction.response.edit_message(embed=new_embed, view=self.parent_view)
 
 
+def build_matches_page_embed(
+    all_matches_desc: List[MatchRecord],
+    page_index: int = 0,
+    page_size: int = 5,
+) -> discord.Embed:
+    """Builds a paginated embed listing saved matches (newest first)."""
+    total_matches = len(all_matches_desc)
+    total_pages = max(1, (total_matches + page_size - 1) // page_size)
+    bounded_page = max(0, min(page_index, total_pages - 1))
+    start_idx = bounded_page * page_size
+    end_idx = min(start_idx + page_size, total_matches)
+    page_items = all_matches_desc[start_idx:end_idx]
+
+    embed = discord.Embed(
+        title=f"📜 Match History (Page {bounded_page + 1} of {total_pages})",
+        color=discord.Color.purple(),
+        timestamp=datetime.now(),
+    )
+
+    lines = [
+        f"**{idx}.** {format_match_scoreline(m)}\n   🆔 `{m.match_id}`"
+        for idx, m in enumerate(page_items, start=start_idx + 1)
+    ]
+    embed.description = "\n\n".join(lines) if lines else "*No matches recorded.*"
+    embed.set_footer(
+        text=f"Showing {start_idx + 1}–{end_idx} of {total_matches} total matches • Use buttons to browse pages"
+    )
+    return embed
+
+
+class MatchesPaginationView(discord.ui.View):
+    """Interactive pagination controls for /matches (5 matches per page by default)."""
+
+    def __init__(
+        self,
+        matches_desc: List[MatchRecord],
+        author_id: int,
+        page_size: int = 5,
+        timeout: float = 300.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.matches_desc = matches_desc
+        self.author_id = author_id
+        self.page_size = page_size
+        self.current_page = 0
+        self.total_pages = max(1, (len(self.matches_desc) + page_size - 1) // page_size)
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        self.prev_button.disabled = (self.current_page == 0)
+        self.next_button.disabled = (self.current_page >= self.total_pages - 1)
+        self.page_indicator.label = f"Page {self.current_page + 1}/{self.total_pages}"
+
+    def build_current_page_embed(self) -> discord.Embed:
+        return build_matches_page_embed(
+            self.matches_desc,
+            page_index=self.current_page,
+            page_size=self.page_size,
+        )
+
+    @discord.ui.button(label="◀ Prev", style=discord.ButtonStyle.secondary, custom_id="matches_prev")
+    async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("❌ Only the command invoker can change pages.", ephemeral=True)
+            return
+        if self.current_page > 0:
+            self.current_page -= 1
+            self._update_buttons()
+            await interaction.response.edit_message(embed=self.build_current_page_embed(), view=self)
+
+    @discord.ui.button(label="Page 1/1", style=discord.ButtonStyle.primary, disabled=True, custom_id="matches_page")
+    async def page_indicator(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        pass
+
+    @discord.ui.button(label="Next ▶", style=discord.ButtonStyle.secondary, custom_id="matches_next")
+    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("❌ Only the command invoker can change pages.", ephemeral=True)
+            return
+        if self.current_page < self.total_pages - 1:
+            self.current_page += 1
+            self._update_buttons()
+            await interaction.response.edit_message(embed=self.build_current_page_embed(), view=self)
+
+
+def build_paginated_embeds_from_lines(
+    lines: List[str],
+    title: str,
+    color: discord.Color,
+    page_size: int = 5,
+    header_desc: str = "",
+    footer_prefix: str = "",
+    separator: str = "\n\n",
+) -> List[discord.Embed]:
+    """Splits formatted lines into evenly sized Discord embeds for EmbedPaginationView."""
+    total_items = len(lines)
+    total_pages = max(1, (total_items + page_size - 1) // page_size)
+    pages: List[discord.Embed] = []
+    for p_idx in range(total_pages):
+        start = p_idx * page_size
+        end = min(start + page_size, total_items)
+        chunk = lines[start:end]
+        body = separator.join(chunk)
+        desc = f"{header_desc}\n\n{body}" if header_desc else body
+        embed = discord.Embed(
+            title=f"{title}" + (f" (Page {p_idx + 1}/{total_pages})" if total_pages > 1 else ""),
+            description=desc,
+            color=color,
+            timestamp=datetime.now(),
+        )
+        footer_parts = []
+        if total_pages > 1:
+            footer_parts.append(f"Page {p_idx + 1} of {total_pages} ({start + 1}–{end} of {total_items})")
+        if footer_prefix:
+            footer_parts.append(footer_prefix)
+        if footer_parts:
+            embed.set_footer(text=" • ".join(footer_parts))
+        pages.append(embed)
+    return pages
+
+
+class EmbedPaginationView(discord.ui.View):
+    """Reusable Prev/Next pagination view for any list or leaderboard embed."""
+
+    def __init__(
+        self,
+        pages: List[discord.Embed],
+        author_id: int,
+        custom_prefix: str = "page",
+        timeout: float = 300.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.pages = pages or [discord.Embed(description="No items.")]
+        self.author_id = author_id
+        self.current_page = 0
+        self.total_pages = len(self.pages)
+        self.prev_button.custom_id = f"{custom_prefix}_prev"
+        self.page_indicator.custom_id = f"{custom_prefix}_ind"
+        self.next_button.custom_id = f"{custom_prefix}_next"
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        self.prev_button.disabled = (self.current_page == 0)
+        self.next_button.disabled = (self.current_page >= self.total_pages - 1)
+        self.page_indicator.label = f"Page {self.current_page + 1}/{self.total_pages}"
+
+    def build_current_page_embed(self) -> discord.Embed:
+        return self.pages[self.current_page]
+
+    @discord.ui.button(label="◀ Prev", style=discord.ButtonStyle.secondary)
+    async def prev_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("❌ Only the command invoker can change pages.", ephemeral=True)
+            return
+        if self.current_page > 0:
+            self.current_page -= 1
+            self._update_buttons()
+            await interaction.response.edit_message(embed=self.build_current_page_embed(), view=self)
+
+    @discord.ui.button(label="Page 1/1", style=discord.ButtonStyle.primary, disabled=True)
+    async def page_indicator(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        pass
+
+    @discord.ui.button(label="Next ▶", style=discord.ButtonStyle.secondary)
+    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("❌ Only the command invoker can change pages.", ephemeral=True)
+            return
+        if self.current_page < self.total_pages - 1:
+            self.current_page += 1
+            self._update_buttons()
+            await interaction.response.edit_message(embed=self.build_current_page_embed(), view=self)
+
+
 class MOTMVoteView(discord.ui.View):
     """Interactive 1-click Community MOTM poll attached to match announcements."""
 
@@ -2665,15 +2839,9 @@ def register_commands(
         else:
             records.sort(key=lambda r: (r["goals"], r["assists"]), reverse=True)
 
-        embed = discord.Embed(
-            title=f"{title_prefix} — {cat_enum.value}",
-            color=discord.Color.gold(),
-            timestamp=datetime.now(),
-        )
-
         medals = ["🥇", "🥈", "🥉"]
         lines = []
-        for rank, r in enumerate(records[:20], start=1):
+        for rank, r in enumerate(records, start=1):
             badge = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
 
             if cat_enum == LeaderboardCategory.GOALS:
@@ -2709,9 +2877,18 @@ def register_commands(
 
             lines.append(f"{badge} **{r['player']}** — {stat_str}")
 
-        embed.description = "\n\n".join(lines)
-        embed.set_footer(text=f"Total registered teammates: {len(records)} • Sorted by {cat_enum.value}")
-        await interaction.followup.send(embed=embed)
+        pages = build_paginated_embeds_from_lines(
+            lines=lines,
+            title=f"{title_prefix} — {cat_enum.value}",
+            color=discord.Color.gold(),
+            page_size=5,
+            footer_prefix=f"Total registered teammates: {len(records)} • Sorted by {cat_enum.value}",
+        )
+        if len(pages) > 1:
+            view = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix=f"lb_{mode}")
+            await interaction.followup.send(embed=pages[0], view=view)
+        else:
+            await interaction.followup.send(embed=pages[0])
 
     @tree.command(
         name="leaderboard",
@@ -2809,16 +2986,16 @@ def register_commands(
     # 5. /matches
     @tree.command(
         name="matches",
-        description="List recent saved co-op match records and participating players.",
+        description="List saved co-op match records with page navigation (5 per page by default).",
     )
-    @app_commands.describe(limit="Number of matches to display (1 - 25, default 10)")
-    async def matches(interaction: discord.Interaction, limit: Optional[int] = 10) -> None:
+    @app_commands.describe(limit="Matches per page (1 - 10, default 5)")
+    async def matches(interaction: discord.Interaction, limit: Optional[int] = 5) -> None:
         err = check_guild_and_channel(interaction, config)
         if err:
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return
 
-        bounded_limit = max(1, min(limit or 10, 25))
+        page_size = max(1, min(limit or 5, 10))
         all_matches = await excel_manager.get_all_matches()
 
         if not all_matches:
@@ -2828,21 +3005,13 @@ def register_commands(
             )
             return
 
-        recent = list(reversed(all_matches))[:bounded_limit]
-
-        embed = discord.Embed(
-            title=f"📜 Recent Matches (Last {len(recent)})",
-            color=discord.Color.purple(),
-            timestamp=datetime.now(),
-        )
-
-        lines = [
-            f"**{idx}.** {format_match_scoreline(m)}\n   🆔 `{m.match_id}`"
-            for idx, m in enumerate(recent, start=1)
-        ]
-        embed.description = "\n\n".join(lines)
-        embed.set_footer(text=f"Showing {len(recent)} of {len(all_matches)} total matches • Copy Match ID for /pundit or /gazette")
-        await interaction.response.send_message(embed=embed)
+        matches_desc = list(reversed(all_matches))
+        view = MatchesPaginationView(matches_desc, author_id=interaction.user.id, page_size=page_size)
+        embed = view.build_current_page_embed()
+        if view.total_pages > 1:
+            await interaction.response.send_message(embed=embed, view=view)
+        else:
+            await interaction.response.send_message(embed=embed)
 
     # 5b. /latest-match
     @tree.command(
@@ -2935,46 +3104,41 @@ def register_commands(
             )
             return
 
-        embed = discord.Embed(
-            title=f"👥 Registered Teammates ({len(sorted_teammates)})",
-            color=discord.Color.teal(),
-            timestamp=datetime.now(),
-        )
-
         lines = []
         for t in sorted_teammates:
             lines.append(
                 f"• **{t['player']}**: {t['matches_played']} matches | {t['goals']} goals | {t['assists']} assists | G/A: {t['ga']} | {t['wins']}W / {t['losses']}L ({t['win_rate']:.1f}% WR)"
             )
 
-        embed.description = "\n\n".join(lines)
-        embed.set_footer(text="Alphabetical order by name • Fetched from Excel")
-        await interaction.response.send_message(embed=embed)
+        pages = build_paginated_embeds_from_lines(
+            lines=lines,
+            title=f"👥 Registered Teammates ({len(sorted_teammates)})",
+            color=discord.Color.teal(),
+            page_size=5,
+            footer_prefix="Alphabetical order by name • Fetched from Excel",
+        )
+        if len(pages) > 1:
+            view = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix="teammates")
+            await interaction.response.send_message(embed=pages[0], view=view)
+        else:
+            await interaction.response.send_message(embed=pages[0])
 
-    def _build_weighted_award_embed(
+    def _build_weighted_award_pages(
         title: str,
         field_name: str,
         footer_text: str,
         rankings: List[dict],
         color: discord.Color,
-    ) -> discord.Embed:
+        page_size: int = 5,
+    ) -> List[discord.Embed]:
         winner = rankings[0]
         extra_winner_desc = ""
         if winner.get("potw_cards"):
             extra_winner_desc = f" · 🌟 **{winner['potw_cards']}** POTW Card(s)"
-        embed = discord.Embed(
-            title=title,
-            description=(
-                f"👑 **{winner['player']}** leads with **{winner['score']:.2f}** pts "
-                f"({winner['goals']}G, {winner['assists']}A, {winner['wins']}W in {winner['matches_played']} MP{extra_winner_desc})\n"
-            ),
-            color=color,
-            timestamp=datetime.now(),
-        )
 
         medals = ["🥇", "🥈", "🥉"]
         lines = []
-        for rank, r in enumerate(rankings[:20], start=1):
+        for rank, r in enumerate(rankings, start=1):
             badge = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
             potw_str = f" · 🌟 {r['potw_cards']} POTW" if r.get("potw_cards") else ""
             lines.append(
@@ -2982,9 +3146,25 @@ def register_commands(
                 f"({r['goals']}G · {r['assists']}A · {r['wins']}W · {r['matches_played']} MP{potw_str})"
             )
 
-        embed.add_field(name=field_name, value="\n\n".join(lines), inline=False)
-        embed.set_footer(text=footer_text)
-        return embed
+        total_pages = max(1, (len(lines) + page_size - 1) // page_size)
+        pages: List[discord.Embed] = []
+        for p_idx in range(total_pages):
+            start = p_idx * page_size
+            end = min(start + page_size, len(lines))
+            embed = discord.Embed(
+                title=title + (f" (Page {p_idx + 1}/{total_pages})" if total_pages > 1 else ""),
+                description=(
+                    f"👑 **{winner['player']}** leads with **{winner['score']:.2f}** pts "
+                    f"({winner['goals']}G, {winner['assists']}A, {winner['wins']}W in {winner['matches_played']} MP{extra_winner_desc})\n"
+                ),
+                color=color,
+                timestamp=datetime.now(),
+            )
+            embed.add_field(name=field_name, value="\n\n".join(lines[start:end]), inline=False)
+            footer = f"Page {p_idx + 1} of {total_pages} • {footer_text}" if total_pages > 1 else footer_text
+            embed.set_footer(text=footer)
+            pages.append(embed)
+        return pages
 
     # 7. /potw
     @tree.command(
@@ -3013,7 +3193,7 @@ def register_commands(
             )
             return
 
-        embed = _build_weighted_award_embed(
+        pages = _build_weighted_award_pages(
             title=f"🏆 Player of the Week — {week_range}",
             field_name="Weekly Standings",
             footer_text="Score = 0.4×Goals + 0.4×Assists + 0.2×Wins • Mon–Sun Calendar Week",
@@ -3032,14 +3212,16 @@ def register_commands(
                 card_buf = render_fc27_card(totw_card)
                 card_filename = f"TOTW_{winner_name}.png"
                 card_file = discord.File(card_buf, filename=card_filename)
-                embed.set_image(url=f"attachment://{card_filename}")
+                pages[0].set_image(url=f"attachment://{card_filename}")
             except Exception as card_err:
                 LOGGER.warning("Could not render TOTW card: %s", card_err)
 
+        send_kw: Dict[str, object] = {"embed": pages[0]}
         if card_file:
-            await interaction.followup.send(embed=embed, file=card_file)
-        else:
-            await interaction.followup.send(embed=embed)
+            send_kw["file"] = card_file
+        if len(pages) > 1:
+            send_kw["view"] = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix="potw")
+        await interaction.followup.send(**send_kw)
 
     # 8. /potm
     @tree.command(
@@ -3068,7 +3250,7 @@ def register_commands(
             )
             return
 
-        embed = _build_weighted_award_embed(
+        pages = _build_weighted_award_pages(
             title=f"🏅 Player of the Month — {month_label}",
             field_name="Monthly Standings",
             footer_text="Score = 0.9×(0.4G + 0.4A + 0.2W) + 0.1×POTW Form • Calendar Month",
@@ -3087,14 +3269,16 @@ def register_commands(
                 card_buf = render_fc27_card(potm_card)
                 card_filename = f"POTM_{winner_name}.png"
                 card_file = discord.File(card_buf, filename=card_filename)
-                embed.set_image(url=f"attachment://{card_filename}")
+                pages[0].set_image(url=f"attachment://{card_filename}")
             except Exception as card_err:
                 LOGGER.warning("Could not render POTM card: %s", card_err)
 
+        send_kw: Dict[str, object] = {"embed": pages[0]}
         if card_file:
-            await interaction.followup.send(embed=embed, file=card_file)
-        else:
-            await interaction.followup.send(embed=embed)
+            send_kw["file"] = card_file
+        if len(pages) > 1:
+            send_kw["view"] = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix="potm")
+        await interaction.followup.send(**send_kw)
 
     # 8. /best-team
     @tree.command(
@@ -3122,7 +3306,7 @@ def register_commands(
         top = winning_teams[0]
         medals = ["🥇", "🥈", "🥉"]
         lines = []
-        for rank, t in enumerate(teams[:20], start=1):
+        for rank, t in enumerate(teams, start=1):
             badge = medals[rank - 1] if rank <= 3 else f"**#{rank}**"
             win_word = "win" if t["wins"] == 1 else "wins"
             lines.append(
@@ -3130,19 +3314,24 @@ def register_commands(
                 f"({t['wins']}W / {t['losses']}L · {t['win_rate']:.1f}% WR · {t['goals']}G)"
             )
 
-        embed = discord.Embed(
-            title="🤝 Best Co-op Teams — Most Wins Together",
-            description=(
-                f"🏆 **{top['team_name']}** lead with **{top['wins']}** "
-                f"{'win' if top['wins'] == 1 else 'wins'} together "
-                f"({top['wins']}W / {top['losses']}L · {top['win_rate']:.1f}% WR)\n\n"
-                + "\n\n".join(lines)
-            ),
-            color=discord.Color.green(),
-            timestamp=datetime.now(),
+        header = (
+            f"🏆 **{top['team_name']}** lead with **{top['wins']}** "
+            f"{'win' if top['wins'] == 1 else 'wins'} together "
+            f"({top['wins']}W / {top['losses']}L · {top['win_rate']:.1f}% WR)"
         )
-        embed.set_footer(text=f"Total teammate pairings: {len(teams)} • Sorted by wins together")
-        await interaction.followup.send(embed=embed)
+        pages = build_paginated_embeds_from_lines(
+            lines=lines,
+            title="🤝 Best Co-op Teams — Most Wins Together",
+            color=discord.Color.green(),
+            page_size=5,
+            header_desc=header,
+            footer_prefix=f"Total teammate pairings: {len(teams)} • Sorted by wins together",
+        )
+        if len(pages) > 1:
+            view = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix="best_team")
+            await interaction.followup.send(embed=pages[0], view=view)
+        else:
+            await interaction.followup.send(embed=pages[0])
 
     # 8b. /best-team-leader
     @tree.command(
@@ -3182,7 +3371,7 @@ def register_commands(
 
         medals = ["🥇", "🥈", "🥉"]
         lines = []
-        for idx, ldr in enumerate(leaders[:25], start=1):
+        for idx, ldr in enumerate(leaders, start=1):
             rank_str = medals[idx - 1] if idx <= 3 else f"`#{idx}`"
             win_word = "Win" if ldr["wins"] == 1 else "Wins"
             match_word = "match" if ldr["matches_led"] == 1 else "matches"
@@ -3192,21 +3381,32 @@ def register_commands(
                 f"({ldr['win_rate']:.1f}% WR) — {ldr['losses']}L, {ldr['draws']}D"
             )
 
-        embed.description += "\n" + "\n".join(lines)
-
+        pages = build_paginated_embeds_from_lines(
+            lines=lines,
+            title="👑 Captains & Team Leaders Leaderboard",
+            color=discord.Color.gold(),
+            page_size=5,
+            header_desc="Rankings based on wins when leading a team (first name in lineup).",
+            footer_prefix=f"Showing {len(leaders)} leaders • Leader = 1st player in team lineup",
+            separator="\n",
+        )
         if winning_leaders:
             top_leader = winning_leaders[0]
-            embed.add_field(
-                name="⭐ Most Successful Captain",
-                value=(
-                    f"👑 **{top_leader['player']}** leads the lobby with **{top_leader['wins']} wins** "
-                    f"across {top_leader['matches_led']} matches led ({top_leader['win_rate']:.1f}% WR)!"
-                ),
-                inline=False,
-            )
+            for page_emb in pages:
+                page_emb.add_field(
+                    name="⭐ Most Successful Captain",
+                    value=(
+                        f"👑 **{top_leader['player']}** leads the lobby with **{top_leader['wins']} wins** "
+                        f"across {top_leader['matches_led']} matches led ({top_leader['win_rate']:.1f}% WR)!"
+                    ),
+                    inline=False,
+                )
 
-        embed.set_footer(text=f"Showing {len(leaders)} leaders • Leader = 1st player in team lineup")
-        await interaction.followup.send(embed=embed)
+        if len(pages) > 1:
+            view = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix="best_leader")
+            await interaction.followup.send(embed=pages[0], view=view)
+        else:
+            await interaction.followup.send(embed=pages[0])
 
     # 8c. /captain-h2h
     @tree.command(
@@ -4200,38 +4400,52 @@ def register_commands(
         standings = PREDICTIONS_MANAGER.get_leaderboard()
         pending = PREDICTIONS_MANAGER.get_all_pending()
 
-        embed = discord.Embed(
-            title="🏆 Matchday Predictions Standings",
-            color=discord.Color.gold(),
-            timestamp=datetime.now(),
-        )
-
         if not standings:
-            embed.description = "No predictions have been scored yet! Use `/predict` to make your pick for the next match."
+            embed = discord.Embed(
+                title="🏆 Matchday Predictions Standings",
+                description="No predictions have been scored yet! Use `/predict` to make your pick for the next match.",
+                color=discord.Color.gold(),
+                timestamp=datetime.now(),
+            )
+            pages = [embed]
         else:
             lines = []
             medals = ["🥇", "🥈", "🥉"]
-            for idx, s in enumerate(standings[:10], start=1):
+            for idx, s in enumerate(standings, start=1):
                 icon = medals[idx - 1] if idx <= 3 else f"`#{idx}`"
                 lines.append(
                     f"{icon} **{s['user_name']}** — **{s['points']} pts** "
                     f"({s['correct_outcomes']} correct, {s['exact_scores']} exact / {s['total_predictions']} picks)"
                 )
-            embed.description = "\n".join(lines)
+            pages = build_paginated_embeds_from_lines(
+                lines=lines,
+                title="🏆 Matchday Predictions Standings",
+                color=discord.Color.gold(),
+                page_size=5,
+                footer_prefix="Scoring: +1 pt correct outcome, +3 bonus pts exact score",
+                separator="\n",
+            )
 
         if pending:
             p_lines = [
                 f"• **{p['user_name']}**: {p['outcome']}" + (f" ({p['score']})" if p.get("score") else "")
                 for p in pending
             ]
-            embed.add_field(
-                name=f"⏳ Pending Picks for Next Match ({len(pending)})",
-                value="\n".join(p_lines),
-                inline=False,
-            )
+            for page_emb in pages:
+                page_emb.add_field(
+                    name=f"⏳ Pending Picks for Next Match ({len(pending)})",
+                    value="\n".join(p_lines),
+                    inline=False,
+                )
 
-        embed.set_footer(text="Scoring: +1 pt correct outcome, +3 bonus pts exact score")
-        await interaction.response.send_message(embed=embed)
+        if not standings:
+            pages[0].set_footer(text="Scoring: +1 pt correct outcome, +3 bonus pts exact score")
+
+        if len(pages) > 1:
+            view = EmbedPaginationView(pages, author_id=interaction.user.id, custom_prefix="pred_lb")
+            await interaction.response.send_message(embed=pages[0], view=view)
+        else:
+            await interaction.response.send_message(embed=pages[0])
 
     # 17. /say (Speak as Bot)
     @tree.command(

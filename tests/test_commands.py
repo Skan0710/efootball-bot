@@ -635,6 +635,65 @@ async def test_matches_command_shows_team_players_score_and_match_id(test_config
 
 
 @pytest.mark.asyncio
+async def test_matches_command_pagination_prev_next(test_config: BotConfig) -> None:
+    """Verifies /matches paginates 5 per page with Prev/Next buttons across all matches."""
+    bot = EFootballBot(test_config)
+    for i in range(1, 8):
+        await bot.excel_manager.save_match(
+            MatchRecord(
+                match_id=f"M-PAGE-{i}",
+                date=f"2026-11-1{i} 12:00:00",
+                result=MatchResult.HOME_WIN,
+                submitted_by="Admin",
+                notes="Score: Suri & Skan 2 - 1 Annie & Jonny (Home Win)",
+                player_stats=[
+                    PlayerStat(player="Suri", goals=2, assists=0, result=MatchResult.WIN),
+                    PlayerStat(player="Skan", goals=0, assists=2, result=MatchResult.WIN),
+                    PlayerStat(player="Annie", goals=1, assists=0, result=MatchResult.LOSS),
+                    PlayerStat(player="Jonny", goals=0, assists=1, result=MatchResult.LOSS),
+                ],
+            )
+        )
+
+    inter = MagicMock(spec=discord.Interaction)
+    inter.guild_id = test_config.guild_id
+    inter.channel_id = test_config.allowed_channel_id
+    inter.user = MagicMock()
+    inter.user.id = 42
+    inter.response = MagicMock()
+    inter.response.send_message = AsyncMock()
+
+    matches_cmd = bot.tree.get_command("matches")
+    await matches_cmd.callback(inter, 5)
+
+    kwargs = inter.response.send_message.call_args[1]
+    embed_p1 = kwargs["embed"]
+    view = kwargs["view"]
+    assert view.total_pages == 2
+    assert "Page 1 of 2" in embed_p1.title
+    assert "M-PAGE-7" in embed_p1.description
+    assert "M-PAGE-3" in embed_p1.description
+    assert "M-PAGE-2" not in embed_p1.description
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is False
+
+    # Click Next -> Page 2
+    inter_next = MagicMock(spec=discord.Interaction)
+    inter_next.user = MagicMock()
+    inter_next.user.id = 42
+    inter_next.response = MagicMock()
+    inter_next.response.edit_message = AsyncMock()
+    await view.next_button.callback(inter_next)
+
+    embed_p2 = inter_next.response.edit_message.call_args[1]["embed"]
+    assert "Page 2 of 2" in embed_p2.title
+    assert "M-PAGE-2" in embed_p2.description
+    assert "M-PAGE-1" in embed_p2.description
+    assert view.prev_button.disabled is False
+    assert view.next_button.disabled is True
+
+
+@pytest.mark.asyncio
 async def test_fair_teams_command_and_modal(test_config: BotConfig) -> None:
     """Verifies /fair-teams modal opening and 4/5/6 player balancing embed."""
     bot = EFootballBot(test_config)
@@ -1880,37 +1939,43 @@ async def test_separate_2v2_3v3_and_combined_leaderboards(test_config: BotConfig
     cmd_map = {cmd.name: cmd for cmd in bot.tree.get_commands()}
     goals_choice = app_commands.Choice(name="Goals", value="Goals")
 
-    async def _run_lb(cmd_name: str) -> discord.Embed:
+    async def _run_lb(cmd_name: str):
         inter = MagicMock(spec=discord.Interaction)
         inter.guild_id = test_config.guild_id
         inter.channel_id = test_config.allowed_channel_id
+        inter.user = MagicMock()
+        inter.user.id = 1
         inter.response = MagicMock()
         inter.response.defer = AsyncMock()
         inter.followup = MagicMock()
         inter.followup.send = AsyncMock()
         await cmd_map[cmd_name].callback(inter, goals_choice)
-        return inter.followup.send.call_args[1]["embed"]
+        kwargs = inter.followup.send.call_args[1]
+        return kwargs["embed"], kwargs.get("view")
 
-    # 2v2: Suri=2, Annie=1, Lilly should NOT be present
-    emb_2v2 = await _run_lb("2v2leaderboard")
+    # 2v2: Suri=2, Annie=1, Lilly should NOT be present (4 players -> 1 page)
+    emb_2v2, view_2v2 = await _run_lb("2v2leaderboard")
     assert "2V2 Leaderboard" in emb_2v2.title
     assert "**Suri** — **2** goals" in emb_2v2.description
     assert "Lilly" not in emb_2v2.description
+    assert view_2v2 is None
 
-    # 3v3: Lilly=3, Suri=1, Jonny should NOT be present
-    emb_3v3 = await _run_lb("3v3leaderboard")
+    # 3v3: Lilly=3, Suri=1, Jonny should NOT be present (6 players -> 2 pages)
+    emb_3v3, view_3v3 = await _run_lb("3v3leaderboard")
     assert "3V3 Leaderboard" in emb_3v3.title
     assert "**Lilly** — **3** goals" in emb_3v3.description
     assert "**Suri** — **1** goals" in emb_3v3.description
     assert "Jonny" not in emb_3v3.description
+    assert view_3v3 is not None and view_3v3.total_pages == 2
 
-    # Combined: Suri=3, Lilly=3, both Jonny and Roshan present
-    emb_all = await _run_lb("leaderboard")
+    # Combined: Suri=3, Lilly=3, Jonny on page 1, Roshan on page 2 (7 players -> 2 pages)
+    emb_all, view_all = await _run_lb("leaderboard")
     assert "Co-op Leaderboard" in emb_all.title
     assert "**Suri** — **3** goals" in emb_all.description
     assert "**Lilly** — **3** goals" in emb_all.description
     assert "Jonny" in emb_all.description
-    assert "Roshan" in emb_all.description
+    assert view_all is not None and view_all.total_pages == 2
+    assert "Roshan" in view_all.pages[1].description
 
 
 @pytest.mark.asyncio
@@ -1949,6 +2014,42 @@ async def test_motm_vote_view() -> None:
     await view.on_timeout()
     assert all(btn.disabled for btn in view.children)
     assert "Final Community MOTM" in embed.fields[0].value
+
+
+@pytest.mark.asyncio
+async def test_embed_pagination_view_for_leaderboards_and_lists() -> None:
+    """Verifies EmbedPaginationView pages cleanly across 5-item embed pages."""
+    from commands_handler import EmbedPaginationView, build_paginated_embeds_from_lines
+
+    lines = [f"#{i} Player{i} — **{20 - i}** goals" for i in range(1, 13)]
+    pages = build_paginated_embeds_from_lines(
+        lines=lines,
+        title="📊 Co-op Leaderboard — Goals",
+        color=discord.Color.gold(),
+        page_size=5,
+        footer_prefix="Sorted by Goals",
+    )
+    assert len(pages) == 3
+    assert "Page 1/3" in pages[0].title
+    assert "Player1" in pages[0].description
+    assert "Player6" not in pages[0].description
+
+    view = EmbedPaginationView(pages, author_id=77, custom_prefix="lb_test")
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is False
+
+    inter_next = MagicMock(spec=discord.Interaction)
+    inter_next.user = MagicMock()
+    inter_next.user.id = 77
+    inter_next.response = MagicMock()
+    inter_next.response.edit_message = AsyncMock()
+    await view.next_button.callback(inter_next)
+
+    emb_p2 = inter_next.response.edit_message.call_args[1]["embed"]
+    assert "Page 2/3" in emb_p2.title
+    assert "Player6" in emb_p2.description
+    assert view.prev_button.disabled is False
+    assert view.next_button.disabled is False
 
 
 
