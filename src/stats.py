@@ -2845,3 +2845,111 @@ def calculate_match_badges(
                 )
 
     return badges
+
+
+def calculate_match_stat_facts(
+    record: MatchRecord,
+    all_matches: List[MatchRecord],
+    max_facts: int = 1,
+) -> List[str]:
+    """Computes punchy, non-obvious stat facts (streaks, duos, rivalries, milestones) for a saved match."""
+    matches = list(all_matches)
+    if not any(m.match_id == record.match_id for m in matches):
+        matches.append(record)
+
+    facts: List[str] = []
+    match_players = record.player_stats or []
+    if not match_players:
+        return facts
+
+    # 1. Scoring & Win streaks for players in this match
+    for p in match_players:
+        canon = canonicalize_player_name(p.player).lower()
+        history: List[PlayerStat] = []
+        for m in matches:
+            for mp in m.player_stats:
+                if canonicalize_player_name(mp.player).lower() == canon:
+                    history.append(mp)
+                    break
+        if len(history) >= 3:
+            goal_streak = 0
+            for item in reversed(history):
+                if item.goals > 0:
+                    goal_streak += 1
+                else:
+                    break
+            if goal_streak >= 3:
+                facts.append(f"🔥 **{p.player}** is on a **{goal_streak}-match scoring streak**!")
+
+            win_streak = 0
+            for item in reversed(history):
+                if item.result in (MatchResult.WIN, MatchResult.HOME_WIN):
+                    win_streak += 1
+                else:
+                    break
+            if win_streak >= 3:
+                facts.append(f"⚡ **{p.player}** has won **{win_streak} straight** matches!")
+
+    # 2. Career round milestones (25, 50, 75, 100, ...)
+    for p in match_players:
+        canon = canonicalize_player_name(p.player).lower()
+        total_g = sum(
+            mp.goals for m in matches for mp in m.player_stats
+            if canonicalize_player_name(mp.player).lower() == canon
+        )
+        total_a = sum(
+            mp.assists for m in matches for mp in m.player_stats
+            if canonicalize_player_name(mp.player).lower() == canon
+        )
+        for milestone in (100, 75, 50, 25):
+            if p.goals > 0 and (total_g - p.goals) < milestone <= total_g:
+                facts.append(f"🎯 **{p.player}** just crossed **{milestone} career goals**!")
+                break
+            if p.assists > 0 and (total_a - p.assists) < milestone <= total_a:
+                facts.append(f"🅰️ **{p.player}** just crossed **{milestone} career assists**!")
+                break
+
+    # 3. Winning duo synergy record
+    win_side = [p for p in match_players if p.result in (MatchResult.WIN, MatchResult.HOME_WIN)]
+    loss_side = [p for p in match_players if p.result in (MatchResult.LOSS, MatchResult.AWAY_WIN)]
+    if len(win_side) >= 2:
+        p1, p2 = canonicalize_player_name(win_side[0].player), canonicalize_player_name(win_side[1].player)
+        w_cnt, l_cnt = 0, 0
+        for m in matches:
+            sides = {canonicalize_player_name(mp.player).lower(): mp.result for mp in m.player_stats}
+            r1, r2 = sides.get(p1.lower()), sides.get(p2.lower())
+            if r1 and r2:
+                both_win = r1 in (MatchResult.WIN, MatchResult.HOME_WIN) and r2 in (MatchResult.WIN, MatchResult.HOME_WIN)
+                both_loss = r1 in (MatchResult.LOSS, MatchResult.AWAY_WIN) and r2 in (MatchResult.LOSS, MatchResult.AWAY_WIN)
+                if both_win:
+                    w_cnt += 1
+                elif both_loss:
+                    l_cnt += 1
+        if (w_cnt + l_cnt) >= 4 and w_cnt >= 4:
+            facts.append(f"🤝 **{p1} & {p2}** are now **{w_cnt}-{l_cnt}** when playing together!")
+
+    # 4. Head-to-head losing streak ("curse")
+    if win_side and loss_side:
+        w_name = canonicalize_player_name(win_side[0].player)
+        l_name = canonicalize_player_name(loss_side[0].player)
+        h2h_outcomes: List[bool] = []
+        for m in matches:
+            sides = {canonicalize_player_name(mp.player).lower(): mp.result for mp in m.player_stats}
+            rw, rl = sides.get(w_name.lower()), sides.get(l_name.lower())
+            if rw and rl:
+                w_won = rw in (MatchResult.WIN, MatchResult.HOME_WIN) and rl in (MatchResult.LOSS, MatchResult.AWAY_WIN)
+                l_won = rl in (MatchResult.WIN, MatchResult.HOME_WIN) and rw in (MatchResult.LOSS, MatchResult.AWAY_WIN)
+                if w_won:
+                    h2h_outcomes.append(True)
+                elif l_won:
+                    h2h_outcomes.append(False)
+        streak_against = 0
+        for won in reversed(h2h_outcomes):
+            if won:
+                streak_against += 1
+            else:
+                break
+        if streak_against >= 3:
+            facts.append(f"💀 **{l_name}** has now lost **{streak_against} straight** against **{w_name}**!")
+
+    return facts[:max_facts]

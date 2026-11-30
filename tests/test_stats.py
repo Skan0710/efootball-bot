@@ -1470,6 +1470,31 @@ def test_calculate_match_badges() -> None:
     assert any("Stalemate" in b for b in draw_badges)
 
 
+def test_calculate_match_stat_facts() -> None:
+    """Verifies live stat facts detect scoring/win streaks and duo synergy."""
+    from stats import calculate_match_stat_facts
+
+    history = [
+        MatchRecord(
+            match_id=f"M-FACT-{i}",
+            date=f"2026-11-2{i} 12:00:00",
+            result=MatchResult.HOME_WIN,
+            submitted_by="Admin",
+            notes="Score: Suri & Skan 2 - 1 Annie & Jonny (Home Win)",
+            player_stats=[
+                PlayerStat(player="Suri", goals=1, assists=1, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Skan", goals=1, assists=0, result=MatchResult.HOME_WIN),
+                PlayerStat(player="Annie", goals=1, assists=0, result=MatchResult.AWAY_WIN),
+                PlayerStat(player="Jonny", goals=0, assists=1, result=MatchResult.AWAY_WIN),
+            ],
+        )
+        for i in range(1, 5)
+    ]
+    facts = calculate_match_stat_facts(history[-1], history, max_facts=2)
+    assert len(facts) >= 1
+    assert any("scoring streak" in f or "straight" in f or "together" in f for f in facts)
+
+
 
 
 

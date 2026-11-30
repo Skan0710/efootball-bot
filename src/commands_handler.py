@@ -36,6 +36,7 @@ from stats import (
     calculate_head_to_head,
     calculate_match_badges,
     calculate_match_motm_and_milestones,
+    calculate_match_stat_facts,
     calculate_player_aggregates,
     calculate_player_card_stats,
     calculate_player_chemistry,
@@ -1198,6 +1199,14 @@ class MatchPreviewView(discord.ui.View):
                         announce_embed.add_field(
                             name="🏷️ Match Badges",
                             value="\n".join(match_badges),
+                            inline=False,
+                        )
+
+                    stat_facts = calculate_match_stat_facts(record, all_matches, max_facts=1)
+                    if stat_facts:
+                        announce_embed.add_field(
+                            name="💡 Stat Fact",
+                            value=stat_facts[0],
                             inline=False,
                         )
 
