@@ -993,6 +993,98 @@ class EditStatsModal(discord.ui.Modal, title="Edit Match Players, Stats & Result
         await interaction.response.edit_message(embed=new_embed, view=self.parent_view)
 
 
+class MOTMVoteView(discord.ui.View):
+    """Interactive 1-click Community MOTM poll attached to match announcements."""
+
+    def __init__(
+        self,
+        match_id: str,
+        players: List[str],
+        base_embed: discord.Embed,
+        timeout: float = 600.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.match_id = match_id
+        # Preserve order, unique player names (up to 10 buttons max)
+        seen: set[str] = set()
+        self.players: List[str] = []
+        for p in players:
+            if p not in seen:
+                seen.add(p)
+                self.players.append(p)
+            if len(self.players) >= 10:
+                break
+
+        self.base_embed = base_embed
+        self.votes: Dict[int, str] = {}
+        self.message: Optional[discord.Message] = None
+
+        for idx, player_name in enumerate(self.players):
+            btn = discord.ui.Button(
+                label=player_name,
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"motm_vote_{match_id}_{idx}",
+                row=idx // 5,
+            )
+            btn.callback = self._make_callback(player_name)
+            self.add_item(btn)
+
+    def _tally_counts(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {p: 0 for p in self.players}
+        for chosen in self.votes.values():
+            if chosen in counts:
+                counts[chosen] += 1
+        return counts
+
+    def _refresh_poll_ui(self, closed: bool = False) -> None:
+        counts = self._tally_counts()
+        for item, player_name in zip(self.children, self.players):
+            if isinstance(item, discord.ui.Button):
+                cnt = counts.get(player_name, 0)
+                item.label = f"{player_name} ({cnt})" if cnt > 0 else player_name
+                if closed:
+                    item.disabled = True
+
+        total_votes = sum(counts.values())
+        if total_votes == 0:
+            poll_text = "No votes cast." if closed else "Click a player below to vote! (Open for 10 mins)"
+        else:
+            top_votes = max(counts.values())
+            leaders = [p for p, c in counts.items() if c == top_votes]
+            leader_str = " & ".join(leaders)
+            if closed:
+                poll_text = f"🏆 **Final Community MOTM:** **{leader_str}** ({top_votes} vote{'s' if top_votes != 1 else ''}) • Total Votes: {total_votes}"
+            else:
+                poll_text = f"👑 **Leading:** **{leader_str}** ({top_votes} vote{'s' if top_votes != 1 else ''}) • Total Votes: {total_votes}"
+
+        # Update existing poll field or append if missing
+        for idx, f in enumerate(self.base_embed.fields):
+            if f.name == "🗳️ Community MOTM Poll":
+                self.base_embed.set_field_at(idx, name="🗳️ Community MOTM Poll", value=poll_text, inline=False)
+                return
+        self.base_embed.add_field(name="🗳️ Community MOTM Poll", value=poll_text, inline=False)
+
+    def _make_callback(self, player_name: str):
+        async def _callback(interaction: discord.Interaction) -> None:
+            self.votes[interaction.user.id] = player_name
+            self._refresh_poll_ui(closed=False)
+            await interaction.response.edit_message(embed=self.base_embed, view=self)
+            await interaction.followup.send(
+                f"✅ You voted for **{player_name}** as Community MOTM!",
+                ephemeral=True,
+            )
+
+        return _callback
+
+    async def on_timeout(self) -> None:
+        self._refresh_poll_ui(closed=True)
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=self.base_embed, view=self)
+            except Exception as exc:
+                LOGGER.debug("Could not close MOTM poll message: %s", exc)
+
+
 class MatchPreviewView(discord.ui.View):
     """Interactive preview controls for verifying and persisting extracted stats."""
 
@@ -1243,10 +1335,28 @@ class MatchPreviewView(discord.ui.View):
                     except Exception as card_exc:
                         LOGGER.warning("Could not render match summary card: %s", card_exc)
 
+                    motm_view: Optional[MOTMVoteView] = None
+                    if record.player_stats:
+                        announce_embed.add_field(
+                            name="🗳️ Community MOTM Poll",
+                            value="Click a player below to vote! (Open for 10 mins)",
+                            inline=False,
+                        )
+                        motm_view = MOTMVoteView(
+                            match_id=record.match_id,
+                            players=[p.player for p in record.player_stats],
+                            base_embed=announce_embed,
+                        )
+
+                    send_kwargs: Dict[str, object] = {"embed": announce_embed}
                     if banner_file:
-                        await target_channel.send(embed=announce_embed, file=banner_file)
-                    else:
-                        await target_channel.send(embed=announce_embed)
+                        send_kwargs["file"] = banner_file
+                    if motm_view:
+                        send_kwargs["view"] = motm_view
+
+                    sent_msg = await target_channel.send(**send_kwargs)
+                    if motm_view:
+                        motm_view.message = sent_msg
                 except Exception as pub_exc:
                     LOGGER.warning("Public match announcement failed: %s", pub_exc)
 

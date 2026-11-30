@@ -1913,6 +1913,44 @@ async def test_separate_2v2_3v3_and_combined_leaderboards(test_config: BotConfig
     assert "Roshan" in emb_all.description
 
 
+@pytest.mark.asyncio
+async def test_motm_vote_view() -> None:
+    """Verifies Community MOTM poll voting, vote switching, live tallying, and timeout."""
+    from commands_handler import MOTMVoteView
+
+    embed = discord.Embed(title="📣 Match Saved")
+    embed.add_field(name="🗳️ Community MOTM Poll", value="Click a player below to vote!", inline=False)
+    view = MOTMVoteView("M-VOTE-1", ["Suri", "Skan", "Annie", "Lilly"], embed)
+
+    assert len(view.children) == 4
+    suri_btn = view.children[0]
+    skan_btn = view.children[1]
+
+    # Voter 1 votes for Suri
+    inter1 = MagicMock(spec=discord.Interaction)
+    inter1.user.id = 101
+    inter1.response = MagicMock()
+    inter1.response.edit_message = AsyncMock()
+    inter1.followup = MagicMock()
+    inter1.followup.send = AsyncMock()
+    await suri_btn.callback(inter1)
+
+    assert view.votes[101] == "Suri"
+    assert suri_btn.label == "Suri (1)"
+    assert "Suri" in embed.fields[0].value
+
+    # Voter 1 switches vote to Skan
+    await skan_btn.callback(inter1)
+    assert view.votes[101] == "Skan"
+    assert suri_btn.label == "Suri"
+    assert skan_btn.label == "Skan (1)"
+
+    # Timeout closes poll and disables buttons
+    await view.on_timeout()
+    assert all(btn.disabled for btn in view.children)
+    assert "Final Community MOTM" in embed.fields[0].value
+
+
 
 
 
