@@ -1429,16 +1429,18 @@ class MatchPreviewView(discord.ui.View):
 
             await interaction.edit_original_response(embed=success_embed, view=self)
 
-            # Announce MOTM, Milestones & AI Pundit review publicly in the channel
-            target_channel = interaction.channel
-            if not isinstance(target_channel, discord.abc.Messageable) and interaction.guild:
-                if interaction.channel_id:
-                    target_channel = interaction.guild.get_channel(interaction.channel_id)
-                if not isinstance(target_channel, discord.abc.Messageable) and getattr(self, "config", None) and self.config.allowed_channel_id:
-                    target_channel = interaction.guild.get_channel(self.config.allowed_channel_id)
-            if not isinstance(target_channel, discord.abc.Messageable) and getattr(self, "config", None) and self.config.allowed_channel_id:
-                if getattr(interaction, "client", None):
-                    target_channel = interaction.client.get_channel(self.config.allowed_channel_id)
+            # Announce MOTM, Milestones & AI Pundit review publicly ONLY in channel 1525228800999428268
+            match_announce_channel_id = 1525228800999428268
+            target_channel = None
+            if interaction.guild:
+                target_channel = interaction.guild.get_channel(match_announce_channel_id)
+            if target_channel is None and getattr(interaction, "client", None):
+                target_channel = interaction.client.get_channel(match_announce_channel_id)
+                if target_channel is None:
+                    try:
+                        target_channel = await interaction.client.fetch_channel(match_announce_channel_id)
+                    except Exception:
+                        target_channel = None
 
             if isinstance(target_channel, discord.abc.Messageable):
                 try:
@@ -2269,11 +2271,22 @@ async def handle_pasted_match_message(
         else:
             computed_res = MatchResult.DRAW
 
+        auto_home_team = (
+            " & ".join(canonicalize_player_name(c.player) for c in home_candidates)
+            if home_candidates
+            else "Home"
+        )
+        auto_away_team = (
+            " & ".join(canonicalize_player_name(c.player) for c in away_candidates)
+            if away_candidates
+            else "Away"
+        )
+
         embed = build_preview_embed(
             candidates=home_candidates,
             result=computed_res,
-            home_team="Home",
-            away_team="Away",
+            home_team=auto_home_team,
+            away_team=auto_away_team,
             home_score=home_score,
             away_score=away_score,
             away_candidates=away_candidates,
@@ -2287,8 +2300,8 @@ async def handle_pasted_match_message(
             result=computed_res,
             excel_manager=excel_manager,
             image_hash=image_hash,
-            home_team="Home",
-            away_team="Away",
+            home_team=auto_home_team,
+            away_team=auto_away_team,
             home_score=home_score,
             away_score=away_score,
             away_candidates=away_candidates,
@@ -2509,9 +2522,20 @@ def register_commands(
                 roster_msg = f"⚠️ Roster Filter: Co-op matches require ≥2 players per team and equal team sizes ({len(home_candidates)} Home vs {len(away_candidates)} Away detected). Use **Edit Stats** to adjust before saving."
                 error_notice = f"{roster_msg}\n{error_notice}" if error_notice else roster_msg
 
-            # 5. Display interactive private preview
-            h_team_name = " & ".join(parsed_home) if parsed_home else (home_team.strip() if home_team else "Home")
-            a_team_name = " & ".join(parsed_away) if parsed_away else (away_team.strip() if away_team else "Away")
+            # 5. Display interactive private preview (auto-select OCR top-row players as team, 1st = leader)
+            if parsed_home:
+                h_team_name = " & ".join(parsed_home)
+            elif home_candidates:
+                h_team_name = " & ".join(canonicalize_player_name(c.player) for c in home_candidates)
+            else:
+                h_team_name = home_team.strip() if home_team else "Home"
+
+            if parsed_away:
+                a_team_name = " & ".join(parsed_away)
+            elif away_candidates:
+                a_team_name = " & ".join(canonicalize_player_name(c.player) for c in away_candidates)
+            else:
+                a_team_name = away_team.strip() if away_team else "Away"
 
             preview_embed = build_preview_embed(
                 candidates=home_candidates,

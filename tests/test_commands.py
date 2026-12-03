@@ -1606,6 +1606,10 @@ async def test_auto_hof_and_pundit_on_match_save(test_config: BotConfig, tmp_pat
     inter.user.display_name = "Skan"
     inter.user.name = "Skan"
     inter.channel = mock_channel
+    inter.guild = MagicMock()
+    inter.guild.get_channel = MagicMock(
+        side_effect=lambda cid: mock_channel if cid == 1525228800999428268 else None
+    )
     inter.response.defer = AsyncMock()
     inter.edit_original_response = AsyncMock()
 
@@ -2050,6 +2054,41 @@ async def test_embed_pagination_view_for_leaderboards_and_lists() -> None:
     assert "Player6" in emb_p2.description
     assert view.prev_button.disabled is False
     assert view.next_button.disabled is False
+
+
+@pytest.mark.asyncio
+async def test_match_added_announcement_only_in_target_channel(tmp_path: Path) -> None:
+    """Verifies match-added announcements go strictly to channel 1525228800999428268."""
+    em = ExcelManager(tmp_path / "matches.xlsx")
+    view = MatchPreviewView(
+        submitting_user_id=1,
+        candidates=[OCRPlayerCandidate("Jonny", 1, 0), OCRPlayerCandidate("Skan", 0, 1)],
+        result=MatchResult.HOME_WIN,
+        excel_manager=em,
+        image_hash="hash_chan_check",
+        home_team="Jonny & Skan",
+        away_team="Suri & Azlan",
+        away_candidates=[OCRPlayerCandidate("Suri", 0, 0), OCRPlayerCandidate("Azlan", 0, 0)],
+    )
+    wrong_channel = MagicMock(spec=discord.TextChannel)
+    wrong_channel.send = AsyncMock()
+    target_channel = MagicMock(spec=discord.TextChannel)
+    target_channel.send = AsyncMock()
+
+    inter = MagicMock(spec=discord.Interaction)
+    inter.channel = wrong_channel
+    inter.guild = MagicMock()
+    inter.guild.get_channel = MagicMock(
+        side_effect=lambda cid: target_channel if cid == 1525228800999428268 else None
+    )
+    inter.response.defer = AsyncMock()
+    inter.edit_original_response = AsyncMock()
+    inter.user.display_name = "Admin"
+    inter.user.name = "Admin"
+
+    await view.confirm_button.callback(inter)
+    wrong_channel.send.assert_not_called()
+    assert target_channel.send.await_count >= 1
 
 
 

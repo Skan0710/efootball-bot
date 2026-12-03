@@ -56,6 +56,7 @@ data/backups/
 temp/
 tmp/
 *.tmp
+tests/fixtures/new sample.jpg
 
 # Unit test / coverage reports
 .pytest_cache/
