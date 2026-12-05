@@ -46,6 +46,11 @@ PLAYER_CANONICAL_MAP: Dict[str, str] = {
     "roshan": "Roshan",
     "16roshan": "Roshan",
     "roshan16": "Roshan",
+    # Ishaan (Ishaan, yeehawww_10, yeehaw)
+    "ishaan": "Ishaan",
+    "yeehawww10": "Ishaan",
+    "yeehawww": "Ishaan",
+    "yeehaw": "Ishaan",
     # Harold (Harold, HaroldGK - 99 OVR Tribute GK)
     "harold": "Harold",
     "haroldgk": "Harold",
@@ -73,6 +78,8 @@ def canonicalize_player_name(name: str) -> str:
         return "Ashy"
     if "roshan" in clean:
         return "Roshan"
+    if "yeehaw" in clean or "ishaan" in clean:
+        return "Ishaan"
     if "harold" in clean:
         return "Harold"
     if "jonny" in clean or "jonaldinho" in clean:

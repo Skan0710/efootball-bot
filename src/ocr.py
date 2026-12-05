@@ -440,7 +440,7 @@ def extract_via_vision_ai(
         "Analyze the provided screenshot of the eFootball post-match 'Match Details' screen.\n\n"
         "Task instructions:\n"
         "1. Identify the team name or abbreviation shown on the top-left (e.g. 'JFC', 'MUN', 'FCB').\n"
-        "2. Identify all player usernames displayed in columns across the top header row strictly in LEFT-TO-RIGHT order (e.g. 'itsJonaldinhoH', 'SkanRocky', 'MrAshy21'). "
+        "2. Identify all player usernames displayed in columns across the top header row strictly in LEFT-TO-RIGHT order (e.g. 'itsJonaldinhoH', 'SkanRocky', 'MrAshy21', 'yeehawww_10'). "
         "The FIRST (leftmost) player in that top row is the Team Leader, followed by the 2nd and 3rd teammates. There are typically 2 or 3 co-op players.\n"
         "3. For each player column, find their exact numerical stats in the table rows:\n"
         "   - 'Goals': Look at the row labeled 'Goals' and read the integer under each player's column.\n"
