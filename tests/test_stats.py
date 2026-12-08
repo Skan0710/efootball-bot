@@ -236,6 +236,15 @@ def test_player_name_canonicalization() -> None:
     assert canonicalize_player_name("ishaan") == "Ishaan"
     assert canonicalize_player_name("Ishaan") == "Ishaan"
 
+    # Lilly (including single-l lilym)
+    assert canonicalize_player_name("lilym") == "Lilly"
+
+    # Aakash
+    assert canonicalize_player_name("AakashAsh11") == "Aakash"
+    assert canonicalize_player_name("AakashAsh") == "Aakash"
+    assert canonicalize_player_name("aakash") == "Aakash"
+    assert canonicalize_player_name("Aakash") == "Aakash"
+
 
 def test_multiple_aliases_merged_into_single_player_record() -> None:
     """Verifies stats for different aliases merge into one single canonical player record."""

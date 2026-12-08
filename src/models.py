@@ -10,9 +10,10 @@ from typing import Dict, List, Optional
 
 
 PLAYER_CANONICAL_MAP: Dict[str, str] = {
-    # Lilly (lillym, lilly, maple)
+    # Lilly (lillym, lilym, lilly, maple)
     "lilly": "Lilly",
     "lillym": "Lilly",
+    "lilym": "Lilly",
     "maple": "Lilly",
     # Annie (AnnieSynx, annie)
     "annie": "Annie",
@@ -54,6 +55,10 @@ PLAYER_CANONICAL_MAP: Dict[str, str] = {
     # Harold (Harold, HaroldGK - 99 OVR Tribute GK)
     "harold": "Harold",
     "haroldgk": "Harold",
+    # Aakash (Aakash, AakashAsh11, AakashAsh)
+    "aakash": "Aakash",
+    "aakashash11": "Aakash",
+    "aakashash": "Aakash",
 }
 
 
@@ -80,6 +85,8 @@ def canonicalize_player_name(name: str) -> str:
         return "Roshan"
     if "yeehaw" in clean or "ishaan" in clean:
         return "Ishaan"
+    if "aakash" in clean:
+        return "Aakash"
     if "harold" in clean:
         return "Harold"
     if "jonny" in clean or "jonaldinho" in clean:
@@ -90,7 +97,7 @@ def canonicalize_player_name(name: str) -> str:
         return "Skan"
     if clean.startswith("suribg") or clean.startswith("suri"):
         return "Suri"
-    if clean.startswith("lilly") or clean.startswith("maple"):
+    if clean.startswith("lilly") or clean.startswith("lily") or clean.startswith("maple"):
         return "Lilly"
     if clean.startswith("annie"):
         return "Annie"
