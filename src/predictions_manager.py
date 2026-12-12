@@ -86,6 +86,15 @@ class PredictionsManager:
         data = self._load_data()
         return data.get("pending", {}).get(str(user_id))
 
+    def clear_pending(self) -> int:
+        """Voids all pending predictions (e.g. when a kickoff is cancelled). Returns how many."""
+        data = self._load_data()
+        count = len(data.get("pending", {}))
+        if count:
+            data["pending"] = {}
+            self._save_data(data)
+        return count
+
     def get_all_pending(self) -> List[dict]:
         """Returns all pending predictions for the upcoming match."""
         data = self._load_data()

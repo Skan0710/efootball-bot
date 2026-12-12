@@ -404,7 +404,10 @@ async def test_new_slash_commands_execution(test_config: BotConfig) -> None:
     inter_riv.followup.send.assert_called_once()
     assert "Head-to-Head Rivalry" in inter_riv.followup.send.call_args[1]["embed"].title
 
-    # Test /predict
+    # Test /predict (needs an open kickoff)
+    from engagement import KickoffStore
+
+    KickoffStore(test_config.workbook_path.parent).start(["Suri", "Ashy"], ["Skan", "Annie"], 10, 1, "Admin")
     pred_cmd = bot.tree.get_command("predict")
     assert pred_cmd is not None
     inter_pred = MagicMock(spec=discord.Interaction)
@@ -484,17 +487,18 @@ def test_defensive_quota_and_roster_lineup() -> None:
 
 
 def test_toty_icon_card_theme_threshold_95() -> None:
-    """Verifies that cards >= 95 OVR get TOTY ICON art, while 86-94 stay as GOLD RARE."""
+    """Verifies the tiers: 95+ TOTY ICON, 90-94 ELITE, 85-89 GOLD, 80-84 SILVER, below 80 BRONZE."""
     from visuals import _card_theme
 
-    theme_86 = _card_theme(rating=86)
-    assert theme_86["tier_label"] == "GOLD RARE"
-
-    theme_88 = _card_theme(rating=88)
-    assert theme_88["tier_label"] == "GOLD RARE"
+    assert _card_theme(rating=79)["tier_label"] == "BRONZE RARE"
+    assert _card_theme(rating=80)["tier_label"] == "SILVER RARE"
+    assert _card_theme(rating=84)["tier_label"] == "SILVER RARE"
+    assert _card_theme(rating=85)["tier_label"] == "GOLD RARE"
+    assert _card_theme(rating=89)["tier_label"] == "GOLD RARE"
+    assert _card_theme(rating=90)["tier_label"] == "ELITE"
 
     theme_94 = _card_theme(rating=94)
-    assert theme_94["tier_label"] == "GOLD RARE"
+    assert theme_94["tier_label"] == "ELITE"
 
     theme_95 = _card_theme(rating=95)
     assert theme_95["tier_label"] == "TOTY ICON"

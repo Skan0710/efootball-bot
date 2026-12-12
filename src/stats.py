@@ -2065,6 +2065,8 @@ def calculate_player_card_stats(
         "win_rate": win_rate,
         "goals_conceded": goals_conceded,
         "clean_sheets": clean_sheets,
+        # Display only (last five results, oldest first); not used in any rating
+        "recent_form": list(reversed(calculate_player_form(canonical, matches, window=5)["form_list"])),
     }
 
 

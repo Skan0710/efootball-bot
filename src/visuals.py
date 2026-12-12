@@ -7,9 +7,9 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from models import MatchRecord, MatchResult, canonicalize_player_name
+from models import MatchRecord, MatchResult, PlayerStat, canonicalize_player_name
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -99,7 +99,10 @@ def _find_team_logo(pfp_dir: Optional[Path] = None) -> Optional[Path]:
 
 
 def _card_theme(rating: int, is_tribute: bool = False, card_type: Optional[str] = None) -> Dict[str, Tuple[int, int, int]]:
-    """Selects EA FC 27 tier color palette based on OVR rating and card edition."""
+    """Selects the card palette from the card edition, or from the OVR tier for base cards.
+
+    Base tiers: 95+ TOTY Icon, 90-94 Elite, 85-89 Gold, 80-84 Silver, below 80 Bronze.
+    """
     clean_type = (card_type or "").strip().upper()
     if clean_type in ("TOTW", "POTW"):
         # EA FC 27 Team of the Week In-Form (Deep Charcoal Onyx with Neon Gold Border)
@@ -125,6 +128,18 @@ def _card_theme(rating: int, is_tribute: bool = False, card_type: Optional[str] 
             "divider": (225, 175, 45),
             "tier_label": "PLAYER OF THE MONTH",
         }
+    if clean_type == "CHAMPION":
+        # Monthly season champion (Crimson Black & Trophy Gold)
+        return {
+            "bg_top": (92, 10, 18),
+            "bg_bot": (24, 4, 6),
+            "accent": (255, 204, 64),
+            "accent_soft": (150, 30, 36),
+            "text": (255, 236, 170),
+            "subtext": (240, 200, 160),
+            "divider": (230, 170, 50),
+            "tier_label": "SEASON CHAMPION",
+        }
 
     if is_tribute or rating >= 95:
         # Icon / TOTY Royal Gold
@@ -138,7 +153,19 @@ def _card_theme(rating: int, is_tribute: bool = False, card_type: Optional[str] 
             "divider": (212, 168, 72),
             "tier_label": "TRIBUTE ICON" if is_tribute else "TOTY ICON",
         }
-    if rating >= 75:
+    if rating >= 90:
+        # Elite (Deep Teal & Ice)
+        return {
+            "bg_top": (14, 70, 78),
+            "bg_bot": (4, 24, 30),
+            "accent": (120, 240, 220),
+            "accent_soft": (30, 120, 128),
+            "text": (225, 255, 250),
+            "subtext": (170, 225, 218),
+            "divider": (80, 200, 190),
+            "tier_label": "ELITE",
+        }
+    if rating >= 85:
         # Gold Rare
         return {
             "bg_top": (228, 189, 96),
@@ -150,7 +177,7 @@ def _card_theme(rating: int, is_tribute: bool = False, card_type: Optional[str] 
             "divider": (112, 82, 26),
             "tier_label": "GOLD RARE",
         }
-    if rating >= 65:
+    if rating >= 80:
         # Silver Rare
         return {
             "bg_top": (205, 214, 224),
@@ -185,6 +212,13 @@ def _lerp_color(
         int(c1[1] + (c2[1] - c1[1]) * t),
         int(c1[2] + (c2[2] - c1[2]) * t),
     )
+
+
+FORM_DOT_COLORS = {
+    "W": (46, 204, 113),
+    "D": (241, 196, 15),
+    "L": (231, 76, 60),
+}
 
 
 def render_fc27_card(card: dict) -> io.BytesIO:
@@ -244,7 +278,6 @@ def render_fc27_card(card: dict) -> io.BytesIO:
     sheen_col = (*theme["accent_soft"], 55)
     sheen_draw.polygon([(20, 140), (260, 18), (340, 18), (60, 220)], fill=sheen_col)
     sheen_draw.polygon([(140, 390), (440, 110), (440, 195), (210, 420)], fill=sheen_col)
-    sheen_draw.polygon([(30, 460), (430, 460), (390, 580), (width // 2, 635), (70, 580)], fill=(0, 0, 0, 38))
     gradient = Image.alpha_composite(gradient, sheen)
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -263,25 +296,23 @@ def render_fc27_card(card: dict) -> io.BytesIO:
     font_stat_val = _load_font(30, bold=True)
     font_stat_lbl = _load_font(24, bold=False)
     font_footer = _load_font(16, bold=True)
-    font_crest = _load_font(56, bold=True)
+    font_footer_small = _load_font(14, bold=True)
 
-    # Top-left Rating & Position (carefully centered in column with breathing room)
-    col_x = 94
+    # Top-left Rating & Position column
+    col_x = 98
     ovr_text = str(card["rating"])
-    draw.text((col_x, 70), ovr_text, font=font_ovr, fill=theme["text"], anchor="mm")
-    draw.line([(col_x - 30, 108), (col_x + 30, 108)], fill=theme["divider"], width=2)
-    draw.text((col_x, 130), str(card["position"]), font=font_pos, fill=theme["text"], anchor="mm")
-    draw.line([(col_x - 24, 150), (col_x + 24, 150)], fill=theme["divider"], width=1)
+    draw.text((col_x, 82), ovr_text, font=font_ovr, fill=theme["text"], anchor="mm")
+    draw.line([(col_x - 30, 120), (col_x + 30, 120)], fill=theme["divider"], width=2)
+    draw.text((col_x, 142), str(card["position"]), font=font_pos, fill=theme["text"], anchor="mm")
+    draw.line([(col_x - 24, 162), (col_x + 24, 162)], fill=theme["divider"], width=1)
 
-    # Team Crest / Club Logo placeholder under position (enlarged for clean visibility)
+    # Team crest under the position
     logo_path = _find_team_logo()
-    logo_y = 190
-    badge_size = 58
+    logo_y = 204
+    badge_size = 54
     half_badge = badge_size // 2
     b_x0, b_y0 = col_x - half_badge, logo_y - half_badge
     b_x1, b_y1 = col_x + half_badge, logo_y + half_badge
-
-    # Logo placeholder frame with metallic crest styling
     draw.rounded_rectangle(
         [(b_x0 - 3, b_y0 - 3), (b_x1 + 3, b_y1 + 3)],
         radius=8,
@@ -300,9 +331,7 @@ def render_fc27_card(card: dict) -> io.BytesIO:
                 nlw = max(1, int(round(lw * scale)))
                 nlh = max(1, int(round(lh * scale)))
                 resized_logo = logo_rgba.resize((nlw, nlh), Image.Resampling.LANCZOS)
-                paste_lx = b_x0 + (badge_size - nlw) // 2
-                paste_ly = b_y0 + (badge_size - nlh) // 2
-                canvas.paste(resized_logo, (paste_lx, paste_ly), mask=resized_logo)
+                canvas.paste(resized_logo, (b_x0 + (badge_size - nlw) // 2, b_y0 + (badge_size - nlh) // 2), mask=resized_logo)
                 rendered_logo = True
         except Exception:
             rendered_logo = False
@@ -310,74 +339,78 @@ def render_fc27_card(card: dict) -> io.BytesIO:
     if not rendered_logo:
         draw.text((col_x, logo_y), "FC", font=_load_font(16, bold=True), fill=theme["subtext"], anchor="mm")
 
-    # Stylized Avatar / Crest Emblem or Player PFP on center-right (Clean Square Display)
-    cx, cy = 266, 198
-    box_size = 172
-    half_box = box_size // 2
-    x0, y0 = cx - half_box, cy - half_box
-    x1, y1 = cx + half_box, cy + half_box
-
-    # Outer metallic square border & background frame
+    # Large player photo on the right, fitted without cropping
+    x0, y0, x1, y1 = 164, 58, 396, 290
+    box_w, box_h = x1 - x0, y1 - y0
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
     draw.rectangle(
         [(x0 - 5, y0 - 5), (x1 + 5, y1 + 5)],
         fill=(*theme["accent_soft"], 70),
         outline=(*theme["accent"], 220),
         width=3,
     )
+    draw.rectangle([(x0, y0), (x1, y1)], fill=(*theme["bg_bot"], 240))
 
     pfp_path = _find_player_pfp(str(card["player"]))
     rendered_pfp = False
-
     if pfp_path:
         try:
             with Image.open(pfp_path) as pfp_img:
                 pfp_rgba = pfp_img.convert("RGBA")
                 w, h = pfp_rgba.size
-
-                # Proportionally scale down if larger than frame; do not enlarge or zoom if smaller
-                scale = min(box_size / max(w, 1), box_size / max(h, 1))
-                if w <= box_size and h <= box_size:
-                    scale = 1.0  # Prevent enlargement/zooming
-                else:
-                    scale = min(1.0, scale)
-
+                scale = min(box_w / max(w, 1), box_h / max(h, 1))
                 new_w = max(1, int(round(w * scale)))
                 new_h = max(1, int(round(h * scale)))
                 resized = pfp_rgba.resize((new_w, new_h), Image.Resampling.LANCZOS)
-
-                # Inner square frame fill
-                draw.rectangle([(x0, y0), (x1, y1)], fill=(*theme["bg_bot"], 240))
-
-                # Center the fitted image perfectly inside the square without cropping or zooming
-                paste_x = x0 + (box_size - new_w) // 2
-                paste_y = y0 + (box_size - new_h) // 2
-                canvas.paste(resized, (paste_x, paste_y), mask=resized)
-
-                # Inner metallic frame outline
-                draw.rectangle([(x0, y0), (x1, y1)], outline=(*theme["divider"], 220), width=2)
+                canvas.paste(resized, (x0 + (box_w - new_w) // 2, y0 + (box_h - new_h) // 2), mask=resized)
                 rendered_pfp = True
         except Exception:
             rendered_pfp = False
 
     if not rendered_pfp:
-        draw.rectangle([(x0, y0), (x1, y1)], fill=(*theme["bg_bot"], 180), outline=(*theme["divider"], 180), width=2)
         # Stylized footballer shoulders & head silhouette fallback
-        draw.ellipse([(cx - 24, cy - 44), (cx + 24, cy + 4)], fill=theme["accent"])
-        draw.chord([(cx - 50, cy + 6), (cx + 50, cy + 82)], start=180, end=360, fill=theme["accent"])
+        draw.ellipse([(cx - 34, cy - 62), (cx + 34, cy + 6)], fill=theme["accent"])
+        draw.chord([(cx - 72, cy + 10), (cx + 72, cy + 118)], start=180, end=360, fill=theme["accent"])
         initials = "".join(ch for ch in str(card["player"])[:2]).upper() or "FC"
-        draw.text((cx, cy + 36), initials, font=_load_font(22, bold=True), fill=theme["bg_bot"], anchor="mm")
+        draw.text((cx, cy + 50), initials, font=_load_font(26, bold=True), fill=theme["bg_bot"], anchor="mm")
+    draw.rectangle([(x0, y0), (x1, y1)], outline=(*theme["divider"], 220), width=2)
 
-    # Tier badge at top-right inside shield
-    draw.text((width - 102, 68), theme["tier_label"], font=font_tier, fill=theme["subtext"], anchor="mm")
+    # Tier ribbon across the bottom edge of the photo
+    tier_text = str(card.get("tier_label") or theme["tier_label"])
+    tier_w = int(draw.textlength(tier_text, font=font_tier)) + 26
+    draw.rounded_rectangle(
+        [(cx - tier_w // 2, y1 - 12), (cx + tier_w // 2, y1 + 12)],
+        radius=12,
+        fill=(18, 18, 22, 235),
+        outline=(*theme["accent"], 255),
+        width=2,
+    )
+    draw.text((cx, y1), tier_text, font=font_tier, fill=theme["accent"], anchor="mm")
 
     # Name Plate
-    name_y = 338
-    draw.line([(68, name_y - 26), (width - 68, name_y - 26)], fill=theme["divider"], width=2)
+    name_y = 334
+    draw.line([(68, name_y - 24), (width - 68, name_y - 24)], fill=theme["divider"], width=2)
     player_label = str(card["player"]).upper()
     if len(player_label) > 12:
         font_name = _load_font(30, bold=True)
     draw.text((width // 2, name_y), player_label, font=font_name, fill=theme["text"], anchor="mm")
-    draw.line([(68, name_y + 26), (width - 68, name_y + 26)], fill=theme["divider"], width=3)
+    draw.line([(68, name_y + 24), (width - 68, name_y + 24)], fill=theme["divider"], width=3)
+
+    # Last five results, oldest on the left (display only)
+    form = [str(f).upper() for f in (card.get("recent_form") or [])][-5:]
+    if not card.get("is_tribute") and "recent_form" in card:
+        dot_y, gap, radius = 380, 26, 8
+        first_x = width // 2 - 2 * gap + 18
+        draw.text((first_x - 22, dot_y), "LAST 5", font=_load_font(13, bold=True), fill=theme["subtext"], anchor="rm")
+        slots = [None] * (5 - len(form)) + form
+        for i, outcome in enumerate(slots):
+            dx = first_x + i * gap
+            box = [(dx - radius, dot_y - radius), (dx + radius, dot_y + radius)]
+            if outcome in FORM_DOT_COLORS:
+                draw.ellipse(box, fill=FORM_DOT_COLORS[outcome], outline=(20, 20, 20), width=2)
+                draw.text((dx, dot_y), outcome, font=_load_font(10, bold=True), fill=(255, 255, 255), anchor="mm")
+            else:
+                draw.ellipse(box, outline=(*theme["divider"], 200), width=2)
 
     # 6 Core FC 27 Stats in 2 balanced columns (Outfield vs Goalkeeper)
     is_gk = str(card.get("position", "")).upper() == "GK"
@@ -404,35 +437,219 @@ def render_fc27_card(card: dict) -> io.BytesIO:
             (card["physical"], "PHY"),
         ]
 
-    start_y = 402
-    row_gap = 50
+    start_y = 422
+    row_gap = 42
     for idx, (val, lbl) in enumerate(left_stats):
         y = start_y + idx * row_gap
         draw.text((134, y), f"{val:02d}", font=font_stat_val, fill=theme["text"], anchor="rm")
         draw.text((146, y + 1), lbl, font=font_stat_lbl, fill=theme["subtext"], anchor="lm")
 
-    # Vertical center divider between stat columns
-    draw.line([(width // 2, start_y - 20), (width // 2, start_y + 2 * row_gap + 18)], fill=theme["divider"], width=2)
+    draw.line([(width // 2, start_y - 18), (width // 2, start_y + 2 * row_gap + 16)], fill=theme["divider"], width=2)
 
     for idx, (val, lbl) in enumerate(right_stats):
         y = start_y + idx * row_gap
         draw.text((294, y), f"{val:02d}", font=font_stat_val, fill=theme["text"], anchor="rm")
         draw.text((306, y + 1), lbl, font=font_stat_lbl, fill=theme["subtext"], anchor="lm")
 
-    # Bottom Career Summary Strip
-    draw.line([(106, 544), (width - 106, 544)], fill=theme["divider"], width=2)
+    # Bottom career summary, kept clear of the narrowing tip and in full-contrast text
+    draw.line([(106, 530), (width - 106, 530)], fill=theme["divider"], width=2)
     if card.get("is_tribute") or (is_gk and str(card.get("player", "")).lower() == "harold"):
-        draw.text((width // 2, 572), "LEGENDARY GOALKEEPER • TRIBUTE SPECIAL", font=font_footer, fill=theme["text"], anchor="mm")
-        draw.text((width // 2, 602), "HALL OF FAME #1 • UNRIVALLED GUARDIAN", font=_load_font(12, bold=True), fill=theme["subtext"], anchor="mm")
+        line_1 = "LEGENDARY GOALKEEPER • TRIBUTE SPECIAL"
+        line_2 = "HALL OF FAME #1 • UNRIVALLED GUARDIAN"
     else:
-        summary_text = f"{card['matches_played']} MP  •  {card['goals']}G  •  {card['assists']}A  •  {card['win_rate']:.0f}% WR"
-        draw.text((width // 2, 572), summary_text, font=font_footer, fill=theme["text"], anchor="mm")
-        draw.text((width // 2, 602), f"{card['clean_sheets']} CS  •  {card['goals_conceded']} GA CONCEDED", font=_load_font(12, bold=True), fill=theme["subtext"], anchor="mm")
+        line_1 = f"{card['matches_played']} MP  •  {card['goals']}G  •  {card['assists']}A  •  {card['win_rate']:.0f}% WR"
+        line_2 = f"{card['clean_sheets']} CLEAN SHEETS  •  {card['goals_conceded']} CONCEDED"
+    draw.text((width // 2, 552), line_1, font=font_footer, fill=theme["text"], anchor="mm")
+    draw.text((width // 2, 577), line_2, font=font_footer_small, fill=theme["text"], anchor="mm")
 
     out = io.BytesIO()
     canvas.save(out, format="PNG")
     out.seek(0)
     return out
+
+
+def _gif_bytes(frames: List[Image.Image], durations: List[int], colors: int = 192) -> io.BytesIO:
+    """Encodes RGB frames as a GIF that plays once and rests on the last frame."""
+    paletted = [
+        f.convert("RGB").quantize(colors=colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
+        for f in frames
+    ]
+    out = io.BytesIO()
+    paletted[0].save(out, format="GIF", save_all=True, append_images=paletted[1:], duration=durations, disposal=1)
+    out.seek(0)
+    return out
+
+
+def _glow_background(size: Tuple[int, int], glow: Tuple[int, int, int]) -> Image.Image:
+    width, height = size
+    bg = Image.new("RGB", size, (10, 11, 16))
+    halo = Image.new("L", size, 0)
+    ImageDraw.Draw(halo).ellipse([(width * 0.1, height * 0.12), (width * 0.9, height * 0.88)], fill=110)
+    halo = halo.filter(ImageFilter.GaussianBlur(radius=min(width, height) // 7))
+    bg.paste(Image.new("RGB", size, glow), (0, 0), halo)
+    return bg
+
+
+def render_card_reveal_gif(card: dict) -> io.BytesIO:
+    """Animated reveal: the card rises out of the dark, then a light sweep crosses it."""
+    card_img = Image.open(render_fc27_card(card)).convert("RGBA")
+    cw, ch = card_img.size
+    size = (cw + 60, ch + 40)
+    theme = _card_theme(int(card["rating"]), is_tribute=bool(card.get("is_tribute")), card_type=card.get("card_type"))
+    bg = _glow_background(size, theme["accent"])
+    alpha = card_img.getchannel("A")
+
+    def _place(img: Image.Image, base: Image.Image) -> Image.Image:
+        frame = base.copy()
+        frame.paste(img, ((size[0] - img.width) // 2, (size[1] - img.height) // 2), img)
+        return frame
+
+    frames: List[Image.Image] = []
+    durations: List[int] = []
+
+    # Phase 1: rise from small and dark, with the glow fading in
+    dark_bg = Image.new("RGB", size, (10, 11, 16))
+    steps = 10
+    for i in range(steps):
+        t = (i + 1) / steps
+        ease = 1 - (1 - t) ** 3
+        scale = 0.55 + 0.45 * ease
+        img = card_img.resize((max(1, int(cw * scale)), max(1, int(ch * scale))), Image.Resampling.LANCZOS)
+        rgb = ImageEnhance.Brightness(img.convert("RGB")).enhance(0.1 + 0.9 * ease)
+        rgb.putalpha(img.getchannel("A"))
+        frames.append(_place(rgb, Image.blend(dark_bg, bg, ease)))
+        durations.append(70)
+
+    # Phase 2: a soft diagonal light sweep across the card
+    sweep_steps = 9
+    for i in range(sweep_steps):
+        band = Image.new("L", (cw, ch), 0)
+        pos = -160 + (cw + 320) * i / (sweep_steps - 1)
+        ImageDraw.Draw(band).polygon([(pos, 0), (pos + 70, 0), (pos - 90, ch), (pos - 160, ch)], fill=150)
+        band = ImageChops.multiply(band.filter(ImageFilter.GaussianBlur(14)), alpha)
+        shined = card_img.copy()
+        shined.paste(Image.new("RGBA", (cw, ch), (255, 255, 255, 255)), (0, 0), band)
+        shined.putalpha(alpha)
+        frames.append(_place(shined, bg))
+        durations.append(55)
+
+    frames.append(_place(card_img, bg))
+    durations.append(4000)
+    return _gif_bytes(frames, durations)
+
+
+def _wrap_text(text: str, font: ImageFont.FreeTypeFont | ImageFont.ImageFont, max_width: int, draw: ImageDraw.ImageDraw) -> List[str]:
+    words, lines, current = text.split(), [], ""
+    for word in words:
+        trial = f"{current} {word}".strip()
+        if draw.textlength(trial, font=font) <= max_width or not current:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+WRAPPED_PALETTES = [
+    ((84, 22, 140), (24, 6, 46), (255, 120, 200)),
+    ((14, 92, 120), (4, 26, 40), (120, 240, 220)),
+    ((150, 60, 10), (46, 14, 4), (255, 200, 90)),
+    ((20, 110, 60), (4, 34, 18), (170, 255, 140)),
+    ((140, 18, 40), (40, 4, 12), (255, 150, 120)),
+    ((30, 40, 130), (8, 10, 40), (150, 190, 255)),
+]
+
+
+def _wrapped_slides(w: dict) -> List[Tuple[str, str, List[str]]]:
+    """(kicker, headline, detail lines) for each Wrapped slide."""
+    slides = [("SEASON WRAPPED", str(w["player"]).upper(), [w["season_label"], "Here's how your season went."])]
+    slides.append((
+        "YOU PLAYED",
+        f"{w['matches_played']} MATCHES",
+        [f"{w['wins']}W · {w['draws']}D · {w['losses']}L", f"{w['win_rate']:.0f}% win rate"],
+    ))
+    extras = []
+    if w["hattricks"]:
+        extras.append(f"{w['hattricks']} hat-trick{'s' if w['hattricks'] != 1 else ''}")
+    if w["clean_sheets"]:
+        extras.append(f"{w['clean_sheets']} clean sheet{'s' if w['clean_sheets'] != 1 else ''}")
+    slides.append(("GOALS + ASSISTS", f"{w['goals']} + {w['assists']}", [f"{w['goals']} goals, {w['assists']} assists"] + extras))
+    best = w["best_match"]
+    verb = {"W": "Won", "L": "Lost", "D": "Drew"}[best["outcome"]]
+    slides.append(("YOUR BEST MATCH", f"{best['goals']}G {best['assists']}A", [f"{verb} {best['scoreline']}", best["date"]]))
+    partner_lines: List[str] = []
+    headline = "SOLO ACT"
+    if w["partner"]:
+        p = w["partner"]
+        headline = str(p["player"]).upper()
+        partner_lines.append(f"{p['wins']} wins in {p['matches']} matches together")
+    if w["nemesis"]:
+        n = w["nemesis"]
+        partner_lines.append(f"Nemesis: {n['player']} beat you {n['losses']} time{'s' if n['losses'] != 1 else ''}")
+    slides.append(("PARTNER IN CRIME", headline, partner_lines or ["No regular partner this season."]))
+    rank = f"#{w['rank']} OF {w['ranked_players']}" if w["rank"] else "UNRANKED"
+    motm = w["motm_awards"]
+    slides.append(("SEASON FINISH", rank, [f"{motm} Man of the Match award{'s' if motm != 1 else ''}", "See you next season!"]))
+    return slides
+
+
+def render_wrapped_gif(wrapped: dict) -> io.BytesIO:
+    """Animated slideshow of a player's season, one stat per slide."""
+    size = (540, 540)
+    font_kicker = _load_font(24, bold=True)
+    font_detail = _load_font(24, bold=False)
+    frames: List[Image.Image] = []
+    durations: List[int] = []
+    black = Image.new("RGB", size, (0, 0, 0))
+    slides = _wrapped_slides(wrapped)
+
+    for idx, (kicker, headline, details) in enumerate(slides):
+        top, bottom, accent = WRAPPED_PALETTES[idx % len(WRAPPED_PALETTES)]
+        slide = Image.new("RGB", size)
+        draw = ImageDraw.Draw(slide)
+        for y in range(size[1]):
+            draw.line([(0, y), (size[0], y)], fill=_lerp_color(top, bottom, y / (size[1] - 1)))
+        draw.ellipse([(size[0] - 220, -120), (size[0] + 80, 180)], fill=_lerp_color(top, accent, 0.35))
+
+        y = 150
+        if idx == 0:
+            pfp_path = _find_player_pfp(str(wrapped["player"]))
+            if pfp_path:
+                try:
+                    with Image.open(pfp_path) as img:
+                        photo = ImageOps.fit(img.convert("RGB"), (170, 170), Image.Resampling.LANCZOS)
+                    circle = Image.new("L", (170, 170), 0)
+                    ImageDraw.Draw(circle).ellipse([(0, 0), (169, 169)], fill=255)
+                    draw.ellipse([(size[0] // 2 - 91, 39), (size[0] // 2 + 91, 221)], fill=accent)
+                    slide.paste(photo, (size[0] // 2 - 85, 45), circle)
+                    y = 250
+                except Exception:
+                    y = 150
+
+        draw.text((size[0] // 2, y), kicker, font=font_kicker, fill=accent, anchor="mm")
+        size_h = 72
+        font_head = _load_font(size_h, bold=True)
+        while draw.textlength(headline, font=font_head) > size[0] - 60 and size_h > 30:
+            size_h -= 4
+            font_head = _load_font(size_h, bold=True)
+        y += 40 + size_h // 2
+        draw.text((size[0] // 2, y), headline, font=font_head, fill=(255, 255, 255), anchor="mm")
+        y += size_h // 2 + 36
+        for line in details:
+            for wrapped_line in _wrap_text(line, font_detail, size[0] - 70, draw):
+                draw.text((size[0] // 2, y), wrapped_line, font=font_detail, fill=(235, 235, 240), anchor="mm")
+                y += 34
+        draw.text((size[0] // 2, size[1] - 28), f"{idx + 1} / {len(slides)}", font=_load_font(16, bold=True), fill=accent, anchor="mm")
+
+        for t in (0.35, 0.7):
+            frames.append(Image.blend(black, slide, t))
+            durations.append(80)
+        frames.append(slide)
+        durations.append(3500 if idx == len(slides) - 1 else 2300)
+
+    return _gif_bytes(frames, durations, colors=128)
 
 
 def render_form_chart(player_name: str, history: List[dict]) -> io.BytesIO:

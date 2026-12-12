@@ -19,15 +19,16 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from commands_handler import handle_pasted_match_message, register_commands
+from commands_handler import register_commands
 from config import BotConfig, load_config, setup_logging
+from engagement_commands import register_engagement_commands, run_engagement_automation
 from excel_manager import ExcelManager
 
 LOGGER = logging.getLogger("efootball_bot.bot")
 
 
 class EFootballBot(commands.Bot):
-    """Custom bot client with guild-specific slash command synchronization and direct paste support."""
+    """Custom bot client with guild-specific slash command synchronization."""
 
     def __init__(self, config: BotConfig) -> None:
         intents = discord.Intents.default()
@@ -42,9 +43,11 @@ class EFootballBot(commands.Bot):
         self.guild_object = discord.Object(id=self.bot_config.guild_id)
         self.excel_manager = ExcelManager(self.bot_config.workbook_path)
         self._last_announced_potw_week: Optional[str] = None
+        self._potw_lock = asyncio.Lock()
+        self._engagement_lock = asyncio.Lock()
 
-        # Register the 6 required slash commands
         register_commands(self.tree, self.bot_config, self.excel_manager)
+        register_engagement_commands(self.tree, self.bot_config, self.excel_manager)
 
         # Configure tree error handler
         self.tree.on_error = self.on_tree_error
@@ -85,6 +88,10 @@ class EFootballBot(commands.Bot):
         if not self.auto_potw_task.is_running():
             self.auto_potw_task.start()
 
+        # Season champions, Goal of the Week results and On This Day posts
+        if not self.engagement_task.is_running():
+            self.engagement_task.start()
+
     def _get_potw_state_file(self) -> Path:
         return self.bot_config.workbook_path.parent / "potw_state.json"
 
@@ -107,6 +114,15 @@ class EFootballBot(commands.Bot):
             LOGGER.warning("Could not save POTW state: %s", exc)
 
     async def check_and_announce_potw(self) -> bool:
+        """Announces the completed gameweek's POTW at most once.
+
+        on_ready and the hourly task both call this at startup, so calls are
+        serialised: the second one sees the state saved by the first.
+        """
+        async with self._potw_lock:
+            return await self._announce_potw_if_due()
+
+    async def _announce_potw_if_due(self) -> bool:
         """Checks if the completed gameweek has ended and automatically announces POTW with a special 90+ TOTW card."""
         try:
             target_channel_id = self.bot_config.allowed_channel_id
@@ -118,7 +134,7 @@ class EFootballBot(commands.Bot):
                 return False
 
             from stats import calculate_potw_rankings, calculate_special_card_stats
-            from visuals import render_fc27_card
+            from visuals import render_card_reveal_gif, render_fc27_card
 
             # Check last completed calendar week (weeks_ago=1)
             rankings, week_start, week_end = calculate_potw_rankings(all_matches, weeks_ago=1)
@@ -147,13 +163,21 @@ class EFootballBot(commands.Bot):
             totw_card = calculate_special_card_stats(winner["player"], records, all_matches, card_type="TOTW")
 
             card_file: Optional[discord.File] = None
-            card_filename = f"totw_{winner['player'].lower()}_card.png"
+            card_filename = f"totw_{winner['player'].lower()}_card.gif"
             if totw_card:
                 try:
-                    card_buf = render_fc27_card(totw_card)
+                    # Animated reveal; a still card if the animation can't be made
+                    card_buf = await asyncio.to_thread(render_card_reveal_gif, totw_card)
+                except Exception as gif_exc:
+                    LOGGER.warning("Animated TOTW reveal failed, sending a still card: %s", gif_exc)
+                    card_filename = card_filename[:-4] + ".png"
+                    try:
+                        card_buf = render_fc27_card(totw_card)
+                    except Exception as c_exc:
+                        LOGGER.warning("Failed to render automated TOTW card: %s", c_exc)
+                        card_buf = None
+                if card_buf is not None:
                     card_file = discord.File(fp=card_buf, filename=card_filename)
-                except Exception as c_exc:
-                    LOGGER.warning("Failed to render automated TOTW card: %s", c_exc)
 
             buff_ovr = totw_card["rating"] if totw_card else 90
             embed = discord.Embed(
@@ -200,6 +224,16 @@ class EFootballBot(commands.Bot):
     async def before_potw_task(self) -> None:
         await self.wait_until_ready()
 
+    @tasks.loop(hours=1)
+    async def engagement_task(self) -> None:
+        """Hourly: crown season champions, announce Goal of the Week, post On This Day."""
+        async with self._engagement_lock:
+            await run_engagement_automation(self)
+
+    @engagement_task.before_loop
+    async def before_engagement_task(self) -> None:
+        await self.wait_until_ready()
+
     async def on_ready(self) -> None:
         """Invoked when the bot has connected to Discord and finished internal cache setup."""
         if self.user:
@@ -214,39 +248,6 @@ class EFootballBot(commands.Bot):
     async def check_and_announce_code_update(self) -> bool:
         """Code update announcements are permanently disabled."""
         return False
-
-    async def on_message(self, message: discord.Message) -> None:
-        """Listens for screenshots pasted directly (Ctrl+V) into authorized channel."""
-        if message.author.bot:
-            return
-
-        if message.guild is None or message.guild.id != self.bot_config.guild_id:
-            return
-
-        if self.bot_config.allowed_channel_id and message.channel.id != self.bot_config.allowed_channel_id:
-            return
-
-        # Check if user pasted images directly into the channel
-        image_attachments = [
-            att for att in message.attachments
-            if att.content_type and att.content_type.startswith("image/")
-        ]
-
-        if image_attachments:
-            LOGGER.info(
-                "Detected %d pasted screenshot(s) from user %s in channel %s",
-                len(image_attachments),
-                message.author.name,
-                message.channel.id,
-            )
-            await handle_pasted_match_message(
-                message=message,
-                attachments=image_attachments,
-                config=self.bot_config,
-                excel_manager=self.excel_manager,
-            )
-
-        await self.process_commands(message)
 
 
 def build_bot(config: Optional[BotConfig] = None) -> EFootballBot:

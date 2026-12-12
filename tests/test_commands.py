@@ -83,6 +83,18 @@ def test_command_registration_names(test_config: BotConfig, tmp_path: Path) -> N
         "highlights",
         "2v2leaderboard",
         "3v3leaderboard",
+        "backup",
+        "kickoff",
+        "kickoff-cancel",
+        "season",
+        "champions",
+        "wrapped",
+        "excuse",
+        "excuse-wall",
+        "goal-submit",
+        "goal-of-the-week",
+        "onthisday",
+        "ask",
         "Reply as Bot",
     }
     assert registered_names == expected_commands
@@ -444,11 +456,10 @@ async def test_add_match_text_modal(tmp_path: Path) -> None:
     manager = ExcelManager(excel_file)
 
     modal = AddMatchTextModal(excel_manager=manager)
+    # Only the two player boxes: score, result and team names are worked out from them
+    assert modal.children == [modal.home_stats_input, modal.away_stats_input]
     modal.home_stats_input._value = "Skan, 2, 0\nLilly, 0, 1"
     modal.away_stats_input._value = "Suri, 1, 2\nAnnie, 2, 1"
-    modal.scores_input._value = "2, 3"
-    modal.teams_input._value = "Skan & Lilly, Suri & Annie"
-    modal.result_input._value = "Away Win"
 
     interaction = MagicMock(spec=discord.Interaction)
     interaction.user.id = 12345
@@ -471,6 +482,193 @@ async def test_add_match_text_modal(tmp_path: Path) -> None:
     assert view.home_score == 2
     assert view.away_score == 3
     assert view.result == MatchResult.AWAY_WIN
+    assert view.home_team == "Skan & Lilly"
+    assert view.away_team == "Suri & Annie"
+    assert view.auto_calculate is True
+
+
+def _typed_match_interaction() -> MagicMock:
+    inter = MagicMock(spec=discord.Interaction)
+    inter.guild_id = 1
+    inter.channel_id = 2
+    inter.guild = MagicMock()
+    inter.guild.get_channel.return_value = None
+    inter.client = None
+    inter.user = MagicMock(spec=discord.Member)
+    inter.user.id = 12345
+    inter.user.name = "tester"
+    inter.user.display_name = "tester"
+    inter.response = AsyncMock()
+    inter.followup = AsyncMock()
+    return inter
+
+
+async def _submit_typed_match(manager: ExcelManager, home: str, away: str) -> MagicMock:
+    from commands_handler import AddMatchTextModal
+
+    modal = AddMatchTextModal(excel_manager=manager)
+    modal.home_stats_input._value = home
+    modal.away_stats_input._value = away
+    inter = _typed_match_interaction()
+    await modal.on_submit(inter)
+    return inter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "home, away, expected",
+    [
+        ("Skan, 3, 0\nLilly, 1, 2", "Suri, 1, 0\nAnnie, 0, 1", (4, 1, MatchResult.HOME_WIN)),
+        ("Skan, 0, 0\nLilly, 1, 0", "Suri, 2, 1\nAnnie, 1, 1", (1, 3, MatchResult.AWAY_WIN)),
+        ("Skan, 1, 0\nLilly, 1, 1", "Suri, 2, 0\nAnnie, 0, 2", (2, 2, MatchResult.DRAW)),
+        ("Skan, 0, 0\nLilly, 0, 0", "Suri, 0, 0\nAnnie, 0, 0", (0, 0, MatchResult.DRAW)),
+    ],
+)
+async def test_add_match_text_works_out_score_and_result(tmp_path: Path, home: str, away: str, expected: tuple) -> None:
+    """Each team's score is its goal total and the team with more goals wins."""
+    inter = await _submit_typed_match(ExcelManager(tmp_path / "wb.xlsx"), home, away)
+
+    kwargs = inter.response.send_message.call_args.kwargs
+    view = kwargs["view"]
+    assert (view.home_score, view.away_score, view.result) == expected
+    assert kwargs["embed"].title == f"Match Preview — Result: {expected[2].value} ({expected[0]} - {expected[1]})"
+
+
+@pytest.mark.asyncio
+async def test_add_match_text_names_teams_after_players(tmp_path: Path) -> None:
+    """Team names are the players' registered names joined with ' & '."""
+    inter = await _submit_typed_match(
+        ExcelManager(tmp_path / "wb.xlsx"),
+        "SkanRocky, 1, 0\nlillym, 0, 1\nSuri, 0, 0",
+        "Annie, 0, 0\nAshy, 0, 0\nAzlan, 0, 0",
+    )
+
+    view = inter.response.send_message.call_args.kwargs["view"]
+    assert view.home_team == "Skan & Lilly & Suri"
+    assert view.away_team == "Annie & Ashy & Azlan"
+    assert view.notes == "Score: Skan & Lilly & Suri 1 - 0 Annie & Ashy & Azlan (Home Win)"
+
+
+@pytest.mark.asyncio
+async def test_add_match_text_reports_bad_lines(tmp_path: Path) -> None:
+    """A malformed line is reported and no preview is shown."""
+    inter = await _submit_typed_match(
+        ExcelManager(tmp_path / "wb.xlsx"), "Skan, 2\nLilly, 0, 1", "Suri, 1, 2\nAnnie, 2, 1"
+    )
+
+    message = inter.response.send_message.call_args.args[0]
+    assert "Home Line 1" in message
+    assert "/add-match-text" in message
+    assert "view" not in inter.response.send_message.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_typed_match_edit_works_everything_out_again(tmp_path: Path) -> None:
+    """Edit Stats on a typed match shows only the player lines, and the score, result and teams follow them."""
+    from commands_handler import EditTypedMatchModal
+    from stats import extract_match_scores
+
+    manager = ExcelManager(tmp_path / "wb.xlsx")
+    first = await _submit_typed_match(manager, "Skan, 2, 0\nLilly, 0, 1", "Suri, 1, 0\nAnnie, 0, 1")
+    view = first.response.send_message.call_args.kwargs["view"]
+    assert view.result == MatchResult.HOME_WIN
+
+    click = _typed_match_interaction()
+    await view.edit_button.callback(click)
+    edit_modal = click.response.send_modal.call_args.args[0]
+    assert isinstance(edit_modal, EditTypedMatchModal)
+    assert len(edit_modal.children) == 2
+    assert edit_modal.home_stats_input.default == "Skan, 2, 0\nLilly, 0, 1"
+    assert edit_modal.away_stats_input.default == "Suri, 1, 0\nAnnie, 0, 1"
+
+    edit_modal.home_stats_input._value = "Skan, 0, 0\nAshy, 1, 0"
+    edit_modal.away_stats_input._value = "Suri, 2, 1\nAnnie, 1, 1"
+    submit = _typed_match_interaction()
+    await edit_modal.on_submit(submit)
+
+    assert (view.home_score, view.away_score, view.result) == (1, 3, MatchResult.AWAY_WIN)
+    assert (view.home_team, view.away_team) == ("Skan & Ashy", "Suri & Annie")
+    edited = submit.response.edit_message.call_args.kwargs
+    assert edited["view"] is view
+    assert edited["embed"].title == "Match Preview — Result: Away Win (1 - 3)"
+
+    # The preview still has Edit Stats after an edit, and Confirm saves the edited match
+    assert not view.edit_button.disabled
+    await view.confirm_button.callback(_typed_match_interaction())
+    saved = (await manager.get_all_matches())[0]
+    assert saved.result == MatchResult.AWAY_WIN
+    assert extract_match_scores(saved) == (1, 3)
+    assert {p.player: p.result for p in saved.player_stats} == {
+        "Skan": MatchResult.LOSS,
+        "Ashy": MatchResult.LOSS,
+        "Suri": MatchResult.WIN,
+        "Annie": MatchResult.WIN,
+    }
+
+
+@pytest.mark.asyncio
+async def test_typed_match_edit_rejects_bad_lines_and_keeps_preview(tmp_path: Path) -> None:
+    from commands_handler import EditTypedMatchModal
+
+    first = await _submit_typed_match(
+        ExcelManager(tmp_path / "wb.xlsx"), "Skan, 2, 0\nLilly, 0, 1", "Suri, 1, 0\nAnnie, 0, 1"
+    )
+    view = first.response.send_message.call_args.kwargs["view"]
+
+    edit_modal = EditTypedMatchModal(parent_view=view)
+    edit_modal.home_stats_input._value = "Skan, 2, 0\nLilly, 0, 1\nAshy, 0, 0"
+    edit_modal.away_stats_input._value = "Suri, 1, 0\nAnnie, 0, 1"
+    submit = _typed_match_interaction()
+    await edit_modal.on_submit(submit)
+
+    message = submit.response.send_message.call_args.args[0]
+    assert "equal number of players" in message
+    assert "Edit Stats" in message
+    submit.response.edit_message.assert_not_called()
+    assert (view.home_score, view.away_score, view.result) == (2, 1, MatchResult.HOME_WIN)
+    assert [c.player for c in view.candidates] == ["Skan", "Lilly"]
+
+
+@pytest.mark.asyncio
+async def test_typed_match_edit_is_blocked_once_saving_started(tmp_path: Path) -> None:
+    from commands_handler import EditTypedMatchModal
+
+    first = await _submit_typed_match(
+        ExcelManager(tmp_path / "wb.xlsx"), "Skan, 2, 0\nLilly, 0, 1", "Suri, 1, 0\nAnnie, 0, 1"
+    )
+    view = first.response.send_message.call_args.kwargs["view"]
+    opened_before_save = EditTypedMatchModal(parent_view=view)
+    view._saving = True
+
+    click = _typed_match_interaction()
+    await view.edit_button.callback(click)
+    click.response.send_modal.assert_not_called()
+    assert "already being saved" in click.response.send_message.call_args.args[0]
+
+    opened_before_save.home_stats_input._value = "Skan, 0, 0\nLilly, 0, 0"
+    opened_before_save.away_stats_input._value = "Suri, 5, 0\nAnnie, 0, 0"
+    submit = _typed_match_interaction()
+    await opened_before_save.on_submit(submit)
+    assert "wasn't applied" in submit.response.send_message.call_args.args[0]
+    assert (view.home_score, view.away_score, view.result) == (2, 1, MatchResult.HOME_WIN)
+
+
+@pytest.mark.asyncio
+async def test_screenshot_preview_keeps_full_edit_form(tmp_path: Path) -> None:
+    """Only typed matches get the two-box edit form; screenshot previews keep score, teams and result boxes."""
+    view = MatchPreviewView(
+        submitting_user_id=12345,
+        candidates=[OCRPlayerCandidate("Skan", 1, 0), OCRPlayerCandidate("Lilly", 0, 0)],
+        away_candidates=[OCRPlayerCandidate("Suri", 0, 0), OCRPlayerCandidate("Annie", 0, 0)],
+        result=MatchResult.HOME_WIN,
+        excel_manager=ExcelManager(tmp_path / "wb.xlsx"),
+        image_hash="abc",
+    )
+    click = _typed_match_interaction()
+    await view.edit_button.callback(click)
+    modal = click.response.send_modal.call_args.args[0]
+    assert isinstance(modal, EditStatsModal)
+    assert len(modal.children) == 5
 
 
 @pytest.mark.asyncio
@@ -1742,8 +1940,6 @@ async def test_add_match_roster_filter_minimum_and_equal_teams(tmp_path: Path) -
     modal = AddMatchTextModal(excel_manager=em)
     modal.home_stats_input._value = "P1, 1, 0\nP2, 0, 0\nP3, 0, 0"
     modal.away_stats_input._value = "P4, 0, 0\nP5, 0, 0"
-    modal.scores_input._value = "1, 0"
-    modal.result_input._value = "Home Win"
 
     inter_modal = MagicMock(spec=discord.Interaction)
     inter_modal.response.send_message = AsyncMock()

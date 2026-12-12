@@ -193,6 +193,13 @@ class ExcelManager:
             LOGGER.error("Failed to create workbook backup: %s", exc)
             return None
 
+    async def read_workbook_bytes(self) -> Optional[bytes]:
+        """Returns the workbook file contents, or None if it does not exist yet."""
+        async with self._lock:
+            if not self.workbook_path.exists():
+                return None
+            return self.workbook_path.read_bytes()
+
     def generate_match_id(self) -> str:
         """Generates a human-friendly unique match identifier."""
         date_str = datetime.now().strftime("%Y%m%d")
@@ -330,62 +337,6 @@ class ExcelManager:
                     data["wins"] += 1
                 elif stat.result in (MatchResult.AWAY_WIN, MatchResult.LOSS):
                     data["losses"] += 1
-
-        # Preserve any manual player entries from Leaderboard sheet if present
-        if SHEET_LEADERBOARD in wb.sheetnames:
-            ws_lb_old = wb[SHEET_LEADERBOARD]
-            for row in ws_lb_old.iter_rows(min_row=2, values_only=True):
-                if row and row[0]:
-                    old_p = canonicalize_player_name(str(row[0]).strip())
-                    if old_p and old_p not in player_data:
-                        try:
-                            old_mp = int(row[1]) if len(row) > 1 and row[1] is not None else 0
-                            old_g = int(row[2]) if len(row) > 2 and row[2] is not None else 0
-                            old_a = int(row[3]) if len(row) > 3 and row[3] is not None else 0
-                            old_w = int(row[5]) if len(row) > 5 and row[5] is not None else 0
-                            old_l = int(row[6]) if len(row) > 6 and row[6] is not None else 0
-                            old_ht = int(row[12]) if len(row) > 12 and row[12] is not None else 0
-                            old_cs = int(row[13]) if len(row) > 13 and row[13] is not None else 0
-                            player_data[old_p] = {
-                                "player": old_p,
-                                "matches": old_mp,
-                                "goals": old_g,
-                                "assists": old_a,
-                                "wins": old_w,
-                                "losses": old_l,
-                                "hattricks": old_ht,
-                                "clean_sheets": old_cs,
-                                "latest_match": "Manual",
-                            }
-                        except Exception:
-                            pass
-
-        # Also preserve any manual player entries from PlayerStats sheet if present
-        if SHEET_PLAYER_STATS in wb.sheetnames:
-            ws_p_old = wb[SHEET_PLAYER_STATS]
-            for row in ws_p_old.iter_rows(min_row=2, values_only=True):
-                if row and len(row) > 1 and row[1]:
-                    old_p = canonicalize_player_name(str(row[1]).strip())
-                    if old_p and old_p not in player_data:
-                        try:
-                            old_m_id = str(row[0]).strip() if row[0] else "Manual"
-                            old_mp = int(row[2]) if len(row) > 2 and row[2] is not None else 0
-                            old_g = int(row[3]) if len(row) > 3 and row[3] is not None else 0
-                            old_a = int(row[4]) if len(row) > 4 and row[4] is not None else 0
-                            player_data[old_p] = {
-                                "player": old_p,
-                                "matches": old_mp,
-                                "goals": old_g,
-                                "assists": old_a,
-                                "wins": 0,
-                                "losses": 0,
-                                "hattricks": 0,
-                                "clean_sheets": 0,
-                                "latest_match": old_m_id,
-                            }
-                        except Exception:
-                            pass
-
 
         # 1. Completely rebuild PlayerStats sheet (clubbed, 1 row per player)
         if SHEET_PLAYER_STATS in wb.sheetnames:

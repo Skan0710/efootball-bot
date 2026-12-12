@@ -10,6 +10,7 @@ Includes token-efficient caching and resilient fallback generation.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -207,7 +208,8 @@ async def generate_pundit_review(
         "CRITICAL: Do NOT use internal double quotes (\") inside any field values. Use single quotes (') instead. Output valid JSON only."
     )
 
-    try:
+    def _request_content() -> Optional[str]:
+        """Blocking Groq calls with key failover; run in a worker thread."""
         content_str: Optional[str] = None
         for attempt_idx, key in enumerate(resolved_keys):
             if Groq is not None:
@@ -256,6 +258,10 @@ async def generate_pundit_review(
                             LOGGER.warning("Pundit API key #%d returned HTTP %d: %s", attempt_idx + 1, r.status_code, r.text[:200])
                 except Exception as exc:
                     LOGGER.warning("Pundit key #%d failed via HTTP: %s", attempt_idx + 1, exc)
+        return content_str
+
+    try:
+        content_str = await asyncio.to_thread(_request_content)
 
         if content_str:
             clean_json = content_str.strip()

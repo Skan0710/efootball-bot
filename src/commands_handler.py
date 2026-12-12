@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import io
 import logging
 import os
 import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+import engagement
 from config import BotConfig
 from excel_manager import ExcelManager
 from models import (
@@ -282,7 +285,7 @@ def build_latest_match_embed(
 HELP_COMMANDS = [
     # Match Logging
     {"name": "/add-match-image", "category": "Match Logging", "desc": "Submit post-match screenshot(s) for automatic OCR score & player stats extraction."},
-    {"name": "/add-match-text", "category": "Match Logging", "desc": "Add match data and player statistics directly via manual text input."},
+    {"name": "/add-match-text", "category": "Match Logging", "desc": "Type each player's Name, Goals, Assists; the score, result and team names are worked out for you."},
     {"name": "/edit-match", "category": "Match Logging", "desc": "Edit an existing match's scores, players, goals, assists, or outcome."},
     {"name": "/delete-match", "category": "Match Logging", "desc": "Permanently delete a specific match record by ID."},
     {"name": "/delete-latest", "category": "Match Logging", "desc": "Permanently delete the latest recorded match (Requires admin password)."},
@@ -298,6 +301,7 @@ HELP_COMMANDS = [
     # Player Profiles & Chemistry
     {"name": "/record <player>", "category": "Player Profiles", "desc": "View all-time career statistics, win rates, clean sheets, and averages."},
     {"name": "/individual-record <player>", "category": "Player Profiles", "desc": "Browse all matches played by a player with their goal contributions & match IDs (5 per page)."},
+    {"name": "/wrapped <player> [season]", "category": "Player Profiles", "desc": "Animated recap of a player's season: record, best match, partner, nemesis, rank."},
     {"name": "/card <player>", "category": "Player Profiles", "desc": "Generate an EA FC 27-style FUT player card image with realistic OVR & face stats."},
     {"name": "/form <player>", "category": "Player Profiles", "desc": "Check recent 5-match form rating, streaks, and match-by-match trajectory."},
     {"name": "/trophies <player>", "category": "Player Profiles", "desc": "View unlockable career achievements, badges, and milestones."},
@@ -319,6 +323,8 @@ HELP_COMMANDS = [
     {"name": "/best-team", "category": "Leaderboards", "desc": "Teammate duo partnerships ranked by most co-op wins together."},
     {"name": "/best-team-leader", "category": "Leaderboards", "desc": "Captains & Team Leaders leaderboard ranked by most wins as leader."},
     {"name": "/captain-h2h <c1> <c2>", "category": "Leaderboards", "desc": "Managerial rivalry stats between two team captains."},
+    {"name": "/season [season]", "category": "Leaderboards", "desc": "Monthly season table, time left, and the champion card for finished seasons."},
+    {"name": "/champions", "category": "Leaderboards", "desc": "Every season champion so far and how many titles each player has."},
     {"name": "/teammates", "category": "Leaderboards", "desc": "List all registered teammates and their aggregate totals."},
 
     # Tactics & Predictions
@@ -327,10 +333,21 @@ HELP_COMMANDS = [
     {"name": "/totw", "category": "Tactics & Predictions", "desc": "Display Team of the Week tactical pitch lineup."},
     {"name": "/predict <outcome> [score]", "category": "Tactics & Predictions", "desc": "Predict the outcome and exact score of the upcoming match."},
     {"name": "/predictions-leaderboard", "category": "Tactics & Predictions", "desc": "View matchday predictions leaderboard standings and points."},
+    {"name": "/kickoff <home> <away> [lock_minutes]", "category": "Tactics & Predictions", "desc": "Set the teams for the next match and open predictions until kickoff."},
+    {"name": "/kickoff-cancel", "category": "Tactics & Predictions", "desc": "Cancel the open kickoff and void its picks (creator or admin)."},
 
     # Utilities
     {"name": "/help [category]", "category": "Utilities", "desc": "Browse this interactive command directory (5 commands per page)."},
     {"name": "/say [message] [reply_to]", "category": "Utilities", "desc": "Send a message in the channel as the bot (Server Admin only)."},
+    {"name": "/backup", "category": "Utilities", "desc": "Download a copy of the match workbook (Server Admin only)."},
+
+    # Fun & Community
+    {"name": "/excuse [excuse] [preset]", "category": "Fun & Community", "desc": "File your excuse for the latest match."},
+    {"name": "/excuse-wall [scope]", "category": "Fun & Community", "desc": "See the excuses and vote for the worst one."},
+    {"name": "/goal-submit <clip> [description] [scorer]", "category": "Fun & Community", "desc": "Enter a goal clip for this week's Goal of the Week."},
+    {"name": "/goal-of-the-week [week]", "category": "Fun & Community", "desc": "Watch this week's goal entries and vote for the best."},
+    {"name": "/onthisday", "category": "Fun & Community", "desc": "The best performance on this date in an earlier month."},
+    {"name": "/ask <question> [as_player]", "category": "Fun & Community", "desc": "Ask a stats question in plain English, e.g. 'who do I win most with?'"},
 ]
 
 
@@ -341,6 +358,7 @@ HELP_CATEGORY_ALIASES = {
     "leaderboards": "leaderboards",
     "tactics": "tactics & predictions",
     "utility": "utilities",
+    "fun": "fun & community",
 }
 
 
@@ -689,13 +707,14 @@ def build_preview_embed(
         h_tag = "DRAW 🤝"
         a_tag = "DRAW 🤝"
 
+    # Team names can be every player's name joined together: keep within Discord's field limits
     embed.add_field(
         name="🏟️ Match Overview",
         value=(
             f"🏠 **{home_team}** ({h_tag}): `{h_display}`\n"
             f"✈️ **{away_team}** ({a_tag}): `{a_display}`\n"
             f"🏆 **Overall Outcome:** **{result.value}**"
-        ),
+        )[:1024],
         inline=False,
     )
 
@@ -703,13 +722,13 @@ def build_preview_embed(
     if candidates:
         home_lines = [f"⚽ **{c.player}** — Goals: `{c.goals}` | Assists: `{c.assists}`" for c in candidates]
         embed.add_field(
-            name=f"🏠 {home_team} Players ({h_tag})",
+            name=f"🏠 {home_team} Players ({h_tag})"[:256],
             value="\n".join(home_lines),
             inline=False,
         )
     else:
         embed.add_field(
-            name=f"🏠 {home_team} Players ({h_tag})",
+            name=f"🏠 {home_team} Players ({h_tag})"[:256],
             value="*No players detected. Click **Edit Stats** to add manually.*",
             inline=False,
         )
@@ -718,7 +737,7 @@ def build_preview_embed(
     if away_candidates:
         away_lines = [f"✈️ **{a.player}** — Goals: `{a.goals}` | Assists: `{a.assists}`" for a in away_candidates]
         embed.add_field(
-            name=f"✈️ {away_team} Players ({a_tag})",
+            name=f"✈️ {away_team} Players ({a_tag})"[:256],
             value="\n".join(away_lines),
             inline=False,
         )
@@ -834,6 +853,65 @@ def parse_modal_candidate_lines(
         )
 
     return candidates, errors
+
+
+class AutoMatch(NamedTuple):
+    """A typed match whose score, result and team names come from the player lines."""
+
+    home: List[OCRPlayerCandidate]
+    away: List[OCRPlayerCandidate]
+    home_team: str
+    away_team: str
+    home_score: int
+    away_score: int
+    result: MatchResult
+
+    @property
+    def notes(self) -> str:
+        return f"Score: {self.home_team} {self.home_score} - {self.away_score} {self.away_team} ({self.result.value})"
+
+
+def auto_match_from_player_lines(home_text: str, away_text: str, retry_hint: str) -> AutoMatch:
+    """Parses 'Name, Goals, Assists' lines for both teams and works out the rest.
+
+    Each team's score is its players' goal total, the result follows the score,
+    and each team is named after its players joined with ' & '.
+    Raises ValueError with a message for the user when the lines are not valid.
+    """
+    home, home_errs = parse_modal_candidate_lines(home_text, prefix="Home")
+    away, away_errs = parse_modal_candidate_lines(away_text, prefix="Away")
+    errors = home_errs + away_errs
+    if errors:
+        raise ValueError("❌ **Validation Errors in Stats:**\n" + "\n".join(errors[:5]) + f"\n\n{retry_hint}")
+
+    if len(home) < 2 or len(away) < 2:
+        raise ValueError(
+            f"❌ Co-op matches require at least 2 players in both Home and Away teams (got {len(home)} Home vs {len(away)} Away).\n\n{retry_hint}"
+        )
+
+    if len(home) != len(away):
+        raise ValueError(
+            f"❌ Home and Away teams must have an equal number of players (got {len(home)} Home vs {len(away)} Away). It cannot be unequal.\n\n{retry_hint}"
+        )
+
+    home_score = sum(c.goals for c in home)
+    away_score = sum(c.goals for c in away)
+    if home_score > away_score:
+        result = MatchResult.HOME_WIN
+    elif home_score < away_score:
+        result = MatchResult.AWAY_WIN
+    else:
+        result = MatchResult.DRAW
+
+    return AutoMatch(
+        home=home,
+        away=away,
+        home_team=" & ".join(c.player for c in home),
+        away_team=" & ".join(c.player for c in away),
+        home_score=home_score,
+        away_score=away_score,
+        result=result,
+    )
 
 
 class EditStatsModal(discord.ui.Modal, title="Edit Match Players, Stats & Result"):
@@ -991,6 +1069,77 @@ class EditStatsModal(discord.ui.Modal, title="Edit Match Players, Stats & Result
             away_candidates=self.parent_view.away_candidates,
         )
         await interaction.response.edit_message(embed=new_embed, view=self.parent_view)
+
+
+class EditTypedMatchModal(discord.ui.Modal, title="Edit Match: Name, Goals, Assists"):
+    """Edit form for typed matches: only the player lines; score, result and teams are worked out again."""
+
+    # Longer than the add form allows: the prefilled lines can grow (", " spacing, full player names)
+    home_stats_input = discord.ui.TextInput(
+        label="Home Players: Name, Goals, Assists",
+        style=discord.TextStyle.paragraph,
+        placeholder="Skan, 2, 0\nLilly, 0, 1",
+        required=True,
+        max_length=1000,
+    )
+
+    away_stats_input = discord.ui.TextInput(
+        label="Away Players: Name, Goals, Assists",
+        style=discord.TextStyle.paragraph,
+        placeholder="Suri, 1, 2\nAnnie, 2, 1",
+        required=False,
+        max_length=1000,
+    )
+
+    def __init__(self, parent_view: MatchPreviewView) -> None:
+        super().__init__()
+        self.parent_view = parent_view
+        self.home_stats_input.default = "\n".join(
+            f"{c.player}, {c.goals}, {c.assists}" for c in parent_view.candidates
+        )
+        self.away_stats_input.default = "\n".join(
+            f"{a.player}, {a.goals}, {a.assists}" for a in parent_view.away_candidates
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        view = self.parent_view
+        # The form may have been opened before Confirm & Save was clicked
+        if view._saving:
+            await interaction.response.send_message(
+                "⏳ This match is already being saved, so the edit wasn't applied.", ephemeral=True
+            )
+            return
+
+        try:
+            match = auto_match_from_player_lines(
+                self.home_stats_input.value,
+                self.away_stats_input.value,
+                "Please click **Edit Stats** and try again.",
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+
+        view.candidates = match.home
+        view.away_candidates = match.away
+        view.home_team = match.home_team
+        view.away_team = match.away_team
+        view.home_score = match.home_score
+        view.away_score = match.away_score
+        view.result = match.result
+        view.notes = match.notes
+        view.error_note = None
+
+        new_embed = build_preview_embed(
+            candidates=match.home,
+            result=match.result,
+            home_team=match.home_team,
+            away_team=match.away_team,
+            home_score=match.home_score,
+            away_score=match.away_score,
+            away_candidates=match.away,
+        )
+        await interaction.response.edit_message(embed=new_embed, view=view)
 
 
 def build_matches_page_embed(
@@ -1176,9 +1325,11 @@ class MOTMVoteView(discord.ui.View):
         players: List[str],
         base_embed: discord.Embed,
         timeout: float = 600.0,
+        data_dir: Optional[Path] = None,
     ) -> None:
         super().__init__(timeout=timeout)
         self.match_id = match_id
+        self.data_dir = data_dir
         # Preserve order, unique player names (up to 10 buttons max)
         seen: set[str] = set()
         self.players: List[str] = []
@@ -1203,6 +1354,23 @@ class MOTMVoteView(discord.ui.View):
             btn.callback = self._make_callback(player_name)
             self.add_item(btn)
 
+        # Excuse button comes last so player buttons keep lining up with self.players
+        if data_dir is not None:
+            excuse_btn = discord.ui.Button(
+                label="File an excuse",
+                emoji="🗯️",
+                style=discord.ButtonStyle.danger,
+                custom_id=f"motm_excuse_{match_id}",
+                row=2,
+            )
+            excuse_btn.callback = self._open_excuse_modal
+            self.add_item(excuse_btn)
+
+    async def _open_excuse_modal(self, interaction: discord.Interaction) -> None:
+        from engagement_commands import ExcuseModal
+
+        await interaction.response.send_modal(ExcuseModal(match_id=self.match_id, data_dir=self.data_dir))
+
     def _tally_counts(self) -> Dict[str, int]:
         counts: Dict[str, int] = {p: 0 for p in self.players}
         for chosen in self.votes.values():
@@ -1216,8 +1384,9 @@ class MOTMVoteView(discord.ui.View):
             if isinstance(item, discord.ui.Button):
                 cnt = counts.get(player_name, 0)
                 item.label = f"{player_name} ({cnt})" if cnt > 0 else player_name
-                if closed:
-                    item.disabled = True
+        if closed:
+            for item in self.children:
+                item.disabled = True
 
         total_votes = sum(counts.values())
         if total_votes == 0:
@@ -1278,8 +1447,11 @@ class MatchPreviewView(discord.ui.View):
         error_note: Optional[str] = None,
         config: Optional[BotConfig] = None,
         timeout: float = 300.0,
+        auto_calculate: bool = False,
     ) -> None:
         super().__init__(timeout=timeout)
+        # True for typed matches: score, result and team names always come from the player lines
+        self.auto_calculate = auto_calculate
         self.submitting_user_id = submitting_user_id
         self.candidates = candidates
         self.result = result
@@ -1293,6 +1465,7 @@ class MatchPreviewView(discord.ui.View):
         self.notes = notes
         self.error_note = error_note
         self.config = config
+        self._saving = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.submitting_user_id:
@@ -1321,6 +1494,13 @@ class MatchPreviewView(discord.ui.View):
                 ephemeral=True,
             )
             return
+
+        # Claim the save before the first await so a second click cannot record it twice
+        if self._saving:
+            await interaction.response.send_message("⏳ This match is already being saved.", ephemeral=True)
+            return
+        self._saving = True
+        saved = False
 
         await interaction.response.defer(ephemeral=True)
 
@@ -1364,7 +1544,8 @@ class MatchPreviewView(discord.ui.View):
 
         h_val = self.home_score if self.home_score is not None else sum(c.goals for c in self.candidates)
         a_val = self.away_score if self.away_score is not None else sum(a.goals for a in self.away_candidates)
-        final_notes = self.notes or f"Score: {self.home_team} {h_val} - {a_val} {self.away_team} ({self.result.value})"
+        # Always rebuilt from the current values: Edit Stats can change scores, teams and result after the preview was made
+        final_notes = f"Score: {self.home_team} {h_val} - {a_val} {self.away_team} ({self.result.value})"
 
         record = MatchRecord(
             match_id=match_id,
@@ -1379,6 +1560,7 @@ class MatchPreviewView(discord.ui.View):
         try:
             matches_before = await self.excel_manager.get_all_matches()
             await self.excel_manager.save_match(record)
+            saved = True
             RECENT_IMAGE_HASHES.add(self.image_hash)
 
             # Recalculate aggregates and update Leaderboard sheet in workbook
@@ -1388,6 +1570,14 @@ class MatchPreviewView(discord.ui.View):
             await self.excel_manager.update_leaderboard_sheet(list(aggregates.values()))
 
             highlights = calculate_match_motm_and_milestones(record, all_matches)
+
+            kickoff_result: Optional[dict] = None
+            try:
+                kickoff_result = engagement.resolve_kickoff(
+                    self.excel_manager.workbook_path.parent, PREDICTIONS_MANAGER, record, h_val, a_val
+                )
+            except Exception as k_exc:
+                LOGGER.warning("Could not score kickoff predictions: %s", k_exc)
 
             # Disable buttons
             for child in self.children:
@@ -1478,19 +1668,14 @@ class MatchPreviewView(discord.ui.View):
                             inline=False,
                         )
 
-                    pred_winners = PREDICTIONS_MANAGER.resolve_predictions(
-                        record.match_id,
-                        self.result,
-                        h_val,
-                        a_val,
-                    )
-                    if pred_winners:
+                    if kickoff_result:
+                        pred_winners = kickoff_result["winners"]
                         w_lines = [
                             f"• **{w['user_name']}**: +{w['points']} pts" + (" *(Exact Score! 🎯)*" if w.get("exact_score") else "")
                             for w in pred_winners
-                        ]
+                        ] or ["Nobody called it!"]
                         announce_embed.add_field(
-                            name="🎯 Matchday Predictions",
+                            name=f"🎯 Matchday Predictions ({kickoff_result['outcome']} {kickoff_result['score']})",
                             value="\n".join(w_lines),
                             inline=False,
                         )
@@ -1522,6 +1707,7 @@ class MatchPreviewView(discord.ui.View):
                             match_id=record.match_id,
                             players=[p.player for p in record.player_stats],
                             base_embed=announce_embed,
+                            data_dir=self.excel_manager.workbook_path.parent,
                         )
 
                     send_kwargs: Dict[str, object] = {"embed": announce_embed}
@@ -1569,12 +1755,28 @@ class MatchPreviewView(discord.ui.View):
 
             LOGGER.info("Match %s saved by user %s (%s)", match_id, interaction.user.name, interaction.user.id)
         except PermissionError:
+            if saved:
+                LOGGER.warning("Workbook locked after match %s was saved", match_id)
+                await interaction.followup.send(
+                    f"⚠️ Match **{match_id}** was saved, but a follow-up step failed because the workbook is locked. Don't submit it again.",
+                    ephemeral=True,
+                )
+                return
+            self._saving = False
             LOGGER.warning("Excel workbook locked during match save: %s", match_id)
             await interaction.followup.send(
                 "⚠️ **Excel File Locked:** `data/matches.xlsx` is currently open in Microsoft Excel or another application. Please close the file and click **Confirm & Save** again.",
                 ephemeral=True,
             )
         except Exception as exc:
+            if saved:
+                LOGGER.error("Match %s saved, but a follow-up step failed: %s", match_id, exc)
+                await interaction.followup.send(
+                    f"⚠️ Match **{match_id}** was saved, but a follow-up step failed: {exc}. Don't submit it again.",
+                    ephemeral=True,
+                )
+                return
+            self._saving = False
             LOGGER.error("Failed to persist match %s: %s", match_id, exc)
             await interaction.followup.send(
                 f"❌ An error occurred while saving the match to Excel: {exc}",
@@ -1583,11 +1785,17 @@ class MatchPreviewView(discord.ui.View):
 
     @discord.ui.button(label="Edit Stats", style=discord.ButtonStyle.primary, emoji="✏️")
     async def edit_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        modal = EditStatsModal(parent_view=self)
+        if self._saving:
+            await interaction.response.send_message("⏳ This match is already being saved.", ephemeral=True)
+            return
+        modal = EditTypedMatchModal(parent_view=self) if self.auto_calculate else EditStatsModal(parent_view=self)
         await interaction.response.send_modal(modal)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, emoji="❌")
     async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if self._saving:
+            await interaction.response.send_message("⏳ This match is already being saved.", ephemeral=True)
+            return
         for child in self.children:
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
@@ -1605,8 +1813,8 @@ class MatchPreviewView(discord.ui.View):
                 child.disabled = True
 
 
-class AddMatchTextModal(discord.ui.Modal, title="Edit Match Players, Stats & Result"):
-    """Modal allowing direct match entry via text without screenshot uploads."""
+class AddMatchTextModal(discord.ui.Modal, title="Add Match: Name, Goals, Assists"):
+    """Typed match entry: only the player lines; score, result and team names are worked out from them."""
 
     home_stats_input = discord.ui.TextInput(
         label="Home Players: Name, Goals, Assists",
@@ -1624,110 +1832,46 @@ class AddMatchTextModal(discord.ui.Modal, title="Edit Match Players, Stats & Res
         max_length=500,
     )
 
-    scores_input = discord.ui.TextInput(
-        label="Home Score, Away Score (e.g. 4, 2)",
-        style=discord.TextStyle.short,
-        placeholder="2, 3",
-        required=False,
-        max_length=50,
-    )
-
-    teams_input = discord.ui.TextInput(
-        label="Home Team, Away Team (optional)",
-        style=discord.TextStyle.short,
-        placeholder="Skan & Lilly, Suri & Annie",
-        required=False,
-        max_length=100,
-    )
-
-    result_input = discord.ui.TextInput(
-        label="Result: Home Win, Away Win, or Draw",
-        style=discord.TextStyle.short,
-        placeholder="Away Win",
-        required=False,
-        max_length=20,
-    )
-
     def __init__(self, excel_manager: ExcelManager, config: Optional[BotConfig] = None) -> None:
         super().__init__()
         self.excel_manager = excel_manager
         self.config = config
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        new_home_c, home_errs = parse_modal_candidate_lines(self.home_stats_input.value, prefix="Home")
-        new_away_c, away_errs = parse_modal_candidate_lines(self.away_stats_input.value, prefix="Away")
-        all_errors = home_errs + away_errs
-
-        if all_errors:
-            error_msg = "\n".join(all_errors[:5])
-            await interaction.response.send_message(
-                f"❌ **Validation Errors in Stats:**\n{error_msg}\n\nPlease run `/add-match-text` and try again.",
-                ephemeral=True,
-            )
-            return
-
-        if len(new_home_c) < 2 or len(new_away_c) < 2:
-            await interaction.response.send_message(
-                f"❌ Co-op matches require at least 2 players in both Home and Away teams (got {len(new_home_c)} Home vs {len(new_away_c)} Away).\n\nPlease run `/add-match-text` and try again.",
-                ephemeral=True,
-            )
-            return
-
-        if len(new_home_c) != len(new_away_c):
-            await interaction.response.send_message(
-                f"❌ Home and Away teams must have an equal number of players (got {len(new_home_c)} Home vs {len(new_away_c)} Away). It cannot be unequal.\n\nPlease run `/add-match-text` and try again.",
-                ephemeral=True,
-            )
-            return
-
-        h_team = "Home"
-        a_team = "Away"
-        teams_val = self.teams_input.value.strip()
-        if teams_val:
-            if "," in teams_val:
-                h_t, a_t = [t.strip() for t in teams_val.split(",", 1)]
-                if h_t:
-                    h_team = h_t
-                if a_t:
-                    a_team = a_t
-            else:
-                h_team = teams_val
-
         try:
-            h_score, a_score, res = _parse_scores_and_result(
-                self.scores_input.value.strip(),
-                self.result_input.value.strip(),
-                new_home_c,
-                new_away_c,
+            match = auto_match_from_player_lines(
+                self.home_stats_input.value,
+                self.away_stats_input.value,
+                "Please run `/add-match-text` and try again.",
             )
         except ValueError as exc:
-            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            await interaction.response.send_message(str(exc), ephemeral=True)
             return
 
         preview_embed = build_preview_embed(
-            candidates=new_home_c,
-            result=res,
-            home_team=h_team,
-            away_team=a_team,
-            home_score=h_score,
-            away_score=a_score,
-            away_candidates=new_away_c,
+            candidates=match.home,
+            result=match.result,
+            home_team=match.home_team,
+            away_team=match.away_team,
+            home_score=match.home_score,
+            away_score=match.away_score,
+            away_candidates=match.away,
         )
 
-        score_note = f"Score: {h_team} {h_score} - {a_score} {a_team} ({res.value})"
         view = MatchPreviewView(
             submitting_user_id=interaction.user.id,
-            candidates=new_home_c,
-            result=res,
+            candidates=match.home,
+            result=match.result,
             excel_manager=self.excel_manager,
             image_hash="",
-            home_team=h_team,
-            away_team=a_team,
-            home_score=h_score,
-            away_score=a_score,
-            away_candidates=new_away_c,
-            notes=score_note,
+            home_team=match.home_team,
+            away_team=match.away_team,
+            home_score=match.home_score,
+            away_score=match.away_score,
+            away_candidates=match.away,
+            notes=match.notes,
             config=self.config,
+            auto_calculate=True,
         )
 
         await interaction.response.send_message(embed=preview_embed, view=view, ephemeral=True)
@@ -2216,117 +2360,6 @@ class DeleteLatestPasswordModal(discord.ui.Modal, title="Authorize Deleting Late
         )
 
 
-async def handle_pasted_match_message(
-    message: discord.Message,
-    attachments: List[discord.Attachment],
-    config: BotConfig,
-    excel_manager: ExcelManager,
-) -> None:
-    """Handles screenshots pasted directly into the channel via Ctrl+V."""
-    if not attachments:
-        return
-
-    temp_dir = Path(tempfile.gettempdir()) / "efootball_ocr"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-
-    file_1 = temp_dir / f"paste_1_{message.id}_{attachments[0].id}.png"
-    file_2: Optional[Path] = None
-
-    try:
-        ok1, err1 = await download_image_source(attachments[0], None, file_1, config.max_image_bytes)
-        if not ok1:
-            await message.reply(f"❌ Could not process 1st image: {err1}", delete_after=15)
-            return
-
-        ocr_1 = extract_player_stats_from_screenshot(
-            file_1,
-            tesseract_cmd=config.tesseract_cmd,
-            groq_api_key=config.groq_api_key,
-            groq_model=config.groq_vision_model,
-        )
-        home_candidates = list(ocr_1.candidates)
-        home_score = sum(c.goals for c in home_candidates)
-        image_hash = compute_file_sha256(file_1)
-
-        away_score: Optional[int] = None
-        away_candidates: List[OCRPlayerCandidate] = []
-        if len(attachments) > 1:
-            file_2 = temp_dir / f"paste_2_{message.id}_{attachments[1].id}.png"
-            ok2, err2 = await download_image_source(attachments[1], None, file_2, config.max_image_bytes)
-            if ok2:
-                ocr_2 = extract_player_stats_from_screenshot(
-                    file_2,
-                    tesseract_cmd=config.tesseract_cmd,
-                    groq_api_key=config.groq_api_key,
-                    groq_model=config.groq_vision_model,
-                )
-                away_candidates = list(ocr_2.candidates)
-                away_score = sum(c.goals for c in away_candidates)
-
-        a_score = away_score if away_score is not None else 0
-        if home_score > a_score:
-            computed_res = MatchResult.HOME_WIN
-        elif home_score < a_score:
-            computed_res = MatchResult.AWAY_WIN
-        else:
-            computed_res = MatchResult.DRAW
-
-        auto_home_team = (
-            " & ".join(canonicalize_player_name(c.player) for c in home_candidates)
-            if home_candidates
-            else "Home"
-        )
-        auto_away_team = (
-            " & ".join(canonicalize_player_name(c.player) for c in away_candidates)
-            if away_candidates
-            else "Away"
-        )
-
-        embed = build_preview_embed(
-            candidates=home_candidates,
-            result=computed_res,
-            home_team=auto_home_team,
-            away_team=auto_away_team,
-            home_score=home_score,
-            away_score=away_score,
-            away_candidates=away_candidates,
-            error_note=ocr_1.error_reason if not ocr_1.success else None,
-            config=config,
-        )
-
-        view = MatchPreviewView(
-            submitting_user_id=message.author.id,
-            candidates=home_candidates,
-            result=computed_res,
-            excel_manager=excel_manager,
-            image_hash=image_hash,
-            home_team=auto_home_team,
-            away_team=auto_away_team,
-            home_score=home_score,
-            away_score=away_score,
-            away_candidates=away_candidates,
-            error_note=ocr_1.error_reason if not ocr_1.success else None,
-            config=config,
-        )
-
-        await message.reply(
-            content=f"📸 **Post-Match Screenshots Detected** from {message.author.mention}!",
-            embed=embed,
-            view=view,
-        )
-    finally:
-        if file_1.exists():
-            try:
-                file_1.unlink()
-            except OSError:
-                pass
-        if file_2 and file_2.exists():
-            try:
-                file_2.unlink()
-            except OSError:
-                pass
-
-
 def register_commands(
     tree: app_commands.CommandTree,
     config: BotConfig,
@@ -2429,7 +2462,8 @@ def register_commands(
             image_hash_1 = compute_file_sha256(temp_file_1)
             is_duplicate = image_hash_1 in RECENT_IMAGE_HASHES
 
-            ocr_1 = extract_player_stats_from_screenshot(
+            ocr_1 = await asyncio.to_thread(
+                extract_player_stats_from_screenshot,
                 temp_file_1,
                 tesseract_cmd=config.tesseract_cmd,
                 groq_api_key=config.groq_api_key,
@@ -2450,7 +2484,8 @@ def register_commands(
                     image2, image2_url, temp_file_2, config.max_image_bytes
                 )
                 if valid2:
-                    ocr_2 = extract_player_stats_from_screenshot(
+                    ocr_2 = await asyncio.to_thread(
+                        extract_player_stats_from_screenshot,
                         temp_file_2,
                         tesseract_cmd=config.tesseract_cmd,
                         groq_api_key=config.groq_api_key,
@@ -2582,7 +2617,7 @@ def register_commands(
     # 1b. /add-match-text
     @tree.command(
         name="add-match-text",
-        description="Add match data and player statistics directly via text input.",
+        description="Add a match by typing each player's Name, Goals, Assists; the score and result are worked out.",
     )
     async def add_match_text(interaction: discord.Interaction) -> None:
         err = check_guild_and_channel(interaction, config)
@@ -2608,16 +2643,16 @@ def register_commands(
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return
 
-        if password.strip() != config.delete_password:
+        if not is_user_admin(interaction, config):
             await interaction.response.send_message(
-                "❌ Invalid password. Action unauthorized.",
+                "❌ You do not have permission to delete match records. Only server admins or the designated admin role can perform deletions.",
                 ephemeral=True,
             )
             return
 
-        if not is_user_admin(interaction, config):
+        if password.strip() != config.delete_password:
             await interaction.response.send_message(
-                "❌ You do not have permission to delete match records. Only server admins or the designated admin role can perform deletions.",
+                "❌ Invalid password. Action unauthorized.",
                 ephemeral=True,
             )
             return
@@ -2662,16 +2697,16 @@ def register_commands(
             await interaction.response.send_message(f"❌ {err}", ephemeral=True)
             return
 
-        if password.strip() != config.delete_password:
+        if not is_user_admin(interaction, config):
             await interaction.response.send_message(
-                "❌ Invalid password. Action unauthorized.",
+                "❌ You do not have permission to delete match records. Only server admins or the designated admin role can perform deletions.",
                 ephemeral=True,
             )
             return
 
-        if not is_user_admin(interaction, config):
+        if password.strip() != config.delete_password:
             await interaction.response.send_message(
-                "❌ You do not have permission to delete match records. Only server admins or the designated admin role can perform deletions.",
+                "❌ Invalid password. Action unauthorized.",
                 ephemeral=True,
             )
             return
@@ -3077,7 +3112,7 @@ def register_commands(
         all_matches = await excel_manager.get_all_matches()
         if not all_matches:
             await interaction.followup.send(
-                "📋 No matches recorded yet in the workbook. Submit your first screenshot with `/submit-match`!",
+                "📋 No matches recorded yet in the workbook. Submit your first screenshot with `/add-match-image`!",
                 ephemeral=True,
             )
             return
@@ -4264,7 +4299,7 @@ def register_commands(
             await interaction.followup.send(f"⚠️ {e}")
             return
         except Exception as e:
-            logger.exception("Failed to calculate duo card stats")
+            LOGGER.exception("Failed to calculate duo card stats")
             await interaction.followup.send(f"⚠️ An error occurred while generating the duo card: {e}")
             return
 
@@ -4309,7 +4344,7 @@ def register_commands(
             await interaction.followup.send(f"⚠️ {e}")
             return
         except Exception as e:
-            logger.exception("Failed to compute player rivalry")
+            LOGGER.exception("Failed to compute player rivalry")
             await interaction.followup.send(f"⚠️ An error occurred while computing rivalry: {e}")
             return
 
@@ -4388,6 +4423,19 @@ def register_commands(
         user_id = interaction.user.id
         user_name = interaction.user.display_name
 
+        kickoff = engagement.KickoffStore(excel_manager.workbook_path.parent).get()
+        if not kickoff or engagement.kickoff_is_stale(kickoff):
+            await interaction.response.send_message(
+                "⏳ No match is open for predictions. Start one with `/kickoff`.", ephemeral=True
+            )
+            return
+        if not engagement.kickoff_is_open(kickoff):
+            locked_ts = int(engagement.kickoff_locks_at(kickoff).timestamp())
+            await interaction.response.send_message(
+                f"🔒 Predictions for **{engagement.kickoff_label(kickoff)}** closed <t:{locked_ts}:R>.", ephemeral=True
+            )
+            return
+
         try:
             entry = PREDICTIONS_MANAGER.set_prediction(
                 user_id=user_id,
@@ -4396,7 +4444,7 @@ def register_commands(
                 score=score,
             )
         except Exception as e:
-            logger.exception("Failed to record prediction")
+            LOGGER.exception("Failed to record prediction")
             await interaction.response.send_message(f"⚠️ Error saving prediction: {e}", ephemeral=True)
             return
 
@@ -4404,7 +4452,9 @@ def register_commands(
         embed = discord.Embed(
             title="🎯 Prediction Locked In!",
             description=(
-                f"**{user_name}** predicted **{entry['outcome']}**{score_text} for the upcoming match!\n\n"
+                f"**{user_name}** predicted **{entry['outcome']}**{score_text} for "
+                f"**{engagement.kickoff_label(kickoff)}**!\n"
+                f"Predictions close <t:{int(engagement.kickoff_locks_at(kickoff).timestamp())}:R>.\n\n"
                 "**Scoring Rules:**\n"
                 "• **+1 pt** for correct match outcome (Home / Away / Draw)\n"
                 "• **+3 bonus pts** for exact scoreline (+4 pts total!)\n\n"
@@ -4538,6 +4588,42 @@ def register_commands(
         modal = SayModal(target_channel=target_channel, default_reply_to=str(target_message.id))
         await interaction.response.send_modal(modal)
 
+    # /backup
+    @tree.command(
+        name="backup",
+        description="Download a copy of the match workbook (Admin only).",
+    )
+    async def backup(interaction: discord.Interaction) -> None:
+        err = check_guild_and_channel(interaction, config)
+        if err:
+            await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+            return
+
+        if not is_user_admin(interaction, config):
+            await interaction.response.send_message(
+                "❌ Only server administrators can download the match workbook.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            data = await excel_manager.read_workbook_bytes()
+            if data is None:
+                await interaction.followup.send("📋 There is no match workbook to back up yet.", ephemeral=True)
+                return
+            path = excel_manager.workbook_path
+            filename = f"{path.stem}_{datetime.now():%Y%m%d_%H%M%S}{path.suffix}"
+            await interaction.followup.send(
+                "💾 Here is the current match workbook.",
+                file=discord.File(fp=io.BytesIO(data), filename=filename),
+                ephemeral=True,
+            )
+            LOGGER.info("Admin %s downloaded a workbook backup", interaction.user.name)
+        except (OSError, discord.HTTPException) as exc:
+            LOGGER.error("Failed to send workbook backup: %s", exc)
+            await interaction.followup.send(f"❌ Could not send the backup: {exc}", ephemeral=True)
+
     # 19. /help
     @tree.command(
         name="help",
@@ -4552,6 +4638,7 @@ def register_commands(
         app_commands.Choice(name="🏆 Leaderboards & Accolades", value="leaderboards"),
         app_commands.Choice(name="⚽ Tactics & Predictions", value="tactics"),
         app_commands.Choice(name="⚙️ Utilities & Admin", value="utility"),
+        app_commands.Choice(name="🎉 Fun & Community", value="fun"),
     ])
     async def help_cmd(interaction: discord.Interaction, category: Optional[str] = "all") -> None:
         err = check_guild_and_channel(interaction, config)
