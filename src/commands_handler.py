@@ -1071,8 +1071,8 @@ class EditStatsModal(discord.ui.Modal, title="Edit Match Players, Stats & Result
         await interaction.response.edit_message(embed=new_embed, view=self.parent_view)
 
 
-class EditTypedMatchModal(discord.ui.Modal, title="Edit Match: Name, Goals, Assists"):
-    """Edit form for typed matches: only the player lines; score, result and teams are worked out again."""
+class EditTypedMatchModal(discord.ui.Modal, title="Edit Match: Players, Stats & Result"):
+    """Edit form for typed matches: player lines and optional result override (e.g. penalties)."""
 
     # Longer than the add form allows: the prefilled lines can grow (", " spacing, full player names)
     home_stats_input = discord.ui.TextInput(
@@ -1091,6 +1091,14 @@ class EditTypedMatchModal(discord.ui.Modal, title="Edit Match: Name, Goals, Assi
         max_length=1000,
     )
 
+    result_input = discord.ui.TextInput(
+        label="Result Override (optional, e.g. penalties)",
+        style=discord.TextStyle.short,
+        placeholder="Home Win, Away Win, or Draw (blank = auto)",
+        required=False,
+        max_length=20,
+    )
+
     def __init__(self, parent_view: MatchPreviewView) -> None:
         super().__init__()
         self.parent_view = parent_view
@@ -1100,6 +1108,7 @@ class EditTypedMatchModal(discord.ui.Modal, title="Edit Match: Name, Goals, Assi
         self.away_stats_input.default = "\n".join(
             f"{a.player}, {a.goals}, {a.assists}" for a in parent_view.away_candidates
         )
+        self.result_input.default = ""
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         view = self.parent_view
@@ -1120,19 +1129,31 @@ class EditTypedMatchModal(discord.ui.Modal, title="Edit Match: Name, Goals, Assi
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
 
+        final_result = match.result
+        res_val = self.result_input.value.strip()
+        if res_val:
+            try:
+                final_result = MatchResult.from_str(res_val)
+            except ValueError:
+                await interaction.response.send_message(
+                    f"❌ Invalid result '{res_val}'. Must be Home Win, Away Win, or Draw.",
+                    ephemeral=True,
+                )
+                return
+
         view.candidates = match.home
         view.away_candidates = match.away
         view.home_team = match.home_team
         view.away_team = match.away_team
         view.home_score = match.home_score
         view.away_score = match.away_score
-        view.result = match.result
-        view.notes = match.notes
+        view.result = final_result
+        view.notes = f"Score: {match.home_team} {match.home_score} - {match.away_score} {match.away_team} ({final_result.value})"
         view.error_note = None
 
         new_embed = build_preview_embed(
             candidates=match.home,
-            result=match.result,
+            result=final_result,
             home_team=match.home_team,
             away_team=match.away_team,
             home_score=match.home_score,

@@ -577,7 +577,7 @@ async def test_typed_match_edit_works_everything_out_again(tmp_path: Path) -> No
     await view.edit_button.callback(click)
     edit_modal = click.response.send_modal.call_args.args[0]
     assert isinstance(edit_modal, EditTypedMatchModal)
-    assert len(edit_modal.children) == 2
+    assert len(edit_modal.children) == 3
     assert edit_modal.home_stats_input.default == "Skan, 2, 0\nLilly, 0, 1"
     assert edit_modal.away_stats_input.default == "Suri, 1, 0\nAnnie, 0, 1"
 
@@ -627,6 +627,35 @@ async def test_typed_match_edit_rejects_bad_lines_and_keeps_preview(tmp_path: Pa
     submit.response.edit_message.assert_not_called()
     assert (view.home_score, view.away_score, view.result) == (2, 1, MatchResult.HOME_WIN)
     assert [c.player for c in view.candidates] == ["Skan", "Lilly"]
+
+
+@pytest.mark.asyncio
+async def test_typed_match_edit_allows_result_override_for_penalties(tmp_path: Path) -> None:
+    """Editing a drawn typed match allows overriding the result (e.g. Away Win on penalties)."""
+    from commands_handler import EditTypedMatchModal
+
+    manager = ExcelManager(tmp_path / "wb.xlsx")
+    first = await _submit_typed_match(manager, "Skan, 1, 0\nLilly, 1, 0", "Suri, 1, 0\nAzlan, 1, 0")
+    view = first.response.send_message.call_args.kwargs["view"]
+    assert view.result == MatchResult.DRAW
+
+    edit_modal = EditTypedMatchModal(parent_view=view)
+    edit_modal.home_stats_input._value = edit_modal.home_stats_input.default
+    edit_modal.away_stats_input._value = edit_modal.away_stats_input.default
+    edit_modal.result_input._value = "Away Win"
+    submit = _typed_match_interaction()
+    await edit_modal.on_submit(submit)
+
+    assert (view.home_score, view.away_score, view.result) == (2, 2, MatchResult.AWAY_WIN)
+    await view.confirm_button.callback(_typed_match_interaction())
+    saved = (await manager.get_all_matches())[0]
+    assert saved.result == MatchResult.AWAY_WIN
+    assert {p.player: p.result for p in saved.player_stats} == {
+        "Skan": MatchResult.LOSS,
+        "Lilly": MatchResult.LOSS,
+        "Suri": MatchResult.WIN,
+        "Azlan": MatchResult.WIN,
+    }
 
 
 @pytest.mark.asyncio

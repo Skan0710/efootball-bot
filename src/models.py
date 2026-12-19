@@ -59,6 +59,9 @@ PLAYER_CANONICAL_MAP: Dict[str, str] = {
     "aakash": "Aakash",
     "aakashash11": "Aakash",
     "aakashash": "Aakash",
+    # Shallowe (Shallowe, ShalloweGG)
+    "shallowe": "Shallowe",
+    "shallowegg": "Shallowe",
 }
 
 
@@ -87,6 +90,8 @@ def canonicalize_player_name(name: str) -> str:
         return "Ishaan"
     if "aakash" in clean:
         return "Aakash"
+    if "shallowe" in clean:
+        return "Shallowe"
     if "harold" in clean:
         return "Harold"
     if "jonny" in clean or "jonaldinho" in clean:
