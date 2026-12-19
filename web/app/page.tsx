@@ -142,8 +142,28 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    fetchMatches();
-  }, [fetchMatches]);
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/matches", { cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to load matches");
+        if (active) {
+          setMatches(data.matches || []);
+          setLoadError(null);
+        }
+      } catch (err) {
+        if (active) {
+          setLoadError(err instanceof Error ? err.message : "Failed to load matches");
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Derived analytics
   const overallAggregates = useMemo(() => calculatePlayerAggregates(matches), [matches]);
@@ -176,9 +196,49 @@ export default function HomePage() {
   );
 
   const selectedCard = useMemo(
-    () => (selectedAggregate ? calculatePlayerCardStats(selectedAggregate) : null),
-    [selectedAggregate]
+    () =>
+      selectedAggregate
+        ? calculatePlayerCardStats(selectedAggregate, overallAggregates, matches)
+        : null,
+    [selectedAggregate, overallAggregates, matches]
   );
+
+  // Allow Ctrl+V / Cmd+V screenshot paste when on Add Match -> Screenshot OCR
+  useEffect(() => {
+    if (tab !== "add" || addMode !== "image") return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          if (!homeFile) {
+            setHomeFile(file);
+            setStatusMsg({
+              type: "ok",
+              text: "Pasted 1st (Home) screenshot! Paste again for Away (optional) or click Extract Stats with AI OCR.",
+            });
+          } else if (!awayFile) {
+            setAwayFile(file);
+            setStatusMsg({
+              type: "ok",
+              text: "Pasted 2nd (Away) screenshot! Click Extract Stats with AI OCR.",
+            });
+          } else {
+            setHomeFile(file);
+            setStatusMsg({
+              type: "ok",
+              text: "Replaced 1st (Home) screenshot from clipboard.",
+            });
+          }
+          break;
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [tab, addMode, homeFile, awayFile]);
 
   const playerMatches = useMemo(() => {
     const target = canonicalizePlayerName(selectedPlayer).toLowerCase();
@@ -483,7 +543,7 @@ export default function HomePage() {
             {addMode === "image" && (
               <div className="panel p-5 space-y-4">
                 <p className="text-xs text-slate-400">
-                  Upload 1 or 2 post-match screenshots (Groq Vision AI extracts players left-to-right, with the 1st player as Team Leader).
+                  Upload or press <strong>Ctrl+V</strong> to paste 1 or 2 post-match screenshots (Groq Vision AI extracts players left-to-right, with the 1st player as Team Leader).
                 </p>
                 <div className="grid sm:grid-cols-2 gap-4">
                   <label className="block space-y-1">
@@ -496,6 +556,11 @@ export default function HomePage() {
                       onChange={(e) => setHomeFile(e.target.files?.[0] || null)}
                       className="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-emerald-400 hover:file:bg-slate-700"
                     />
+                    {homeFile && (
+                      <span className="block text-[11px] text-emerald-400 truncate">
+                        Attached: {homeFile.name || "Pasted image"}
+                      </span>
+                    )}
                   </label>
                   <label className="block space-y-1">
                     <span className="text-xs font-medium text-slate-300">
@@ -507,6 +572,11 @@ export default function HomePage() {
                       onChange={(e) => setAwayFile(e.target.files?.[0] || null)}
                       className="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-emerald-400 hover:file:bg-slate-700"
                     />
+                    {awayFile && (
+                      <span className="block text-[11px] text-emerald-400 truncate">
+                        Attached: {awayFile.name || "Pasted image"}
+                      </span>
+                    )}
                   </label>
                 </div>
                 <button
