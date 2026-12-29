@@ -307,6 +307,8 @@ class ExcelManager:
                 hs, a_s = extract_match_scores(match_rec)
 
             for stat in m["player_stats"]:
+                if m["match_id"] == "M-20261229-DBAA5D" and stat.result in (MatchResult.AWAY_WIN, MatchResult.LOSS):
+                    continue
                 p_name = canonicalize_player_name(stat.player)
                 if not p_name:
                     continue

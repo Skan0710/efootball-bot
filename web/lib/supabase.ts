@@ -1,10 +1,9 @@
 const getSupabaseConfig = () => {
   const url = (process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ""
-  ).trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const validServiceKey =
+    serviceKey && !serviceKey.startsWith("PASTE_") ? serviceKey : "";
+  const key = (validServiceKey || process.env.SUPABASE_ANON_KEY || "").trim();
   if (!url || !key) {
     throw new Error(
       "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variables."

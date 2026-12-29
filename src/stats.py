@@ -41,12 +41,17 @@ def get_match_player_conceded_goals(match: MatchRecord, stat: PlayerStat) -> int
     return min(hs, a_s) if p_won else max(hs, a_s)
 
 
+LOSS_EXEMPT_MATCH_IDS = {"M-20261229-DBAA5D"}
+
+
 def calculate_player_conceded_and_clean_sheets(matches: List[MatchRecord]) -> Dict[str, dict]:
     """Calculates clean sheets and goals conceded per canonical lowercase player key."""
     stats_map: Dict[str, dict] = {}
     for match in matches:
         hs, a_s = extract_match_scores(match)
         for stat in match.player_stats:
+            if match.match_id in LOSS_EXEMPT_MATCH_IDS and stat.result in (MatchResult.AWAY_WIN, MatchResult.LOSS):
+                continue
             canonical = canonicalize_player_name(stat.player)
             key = canonical.strip().lower()
             if not key:
@@ -109,6 +114,16 @@ def calculate_player_aggregates(
             data["losses"] += 1
         elif stat.result == MatchResult.DRAW:
             data["draws"] += 1
+
+    if matches:
+        for m in matches:
+            if m.match_id in LOSS_EXEMPT_MATCH_IDS:
+                for stat in m.player_stats:
+                    if stat.result in (MatchResult.AWAY_WIN, MatchResult.LOSS):
+                        k = canonicalize_player_name(stat.player).strip().lower()
+                        if k in player_data:
+                            player_data[k]["matches"] = max(0, player_data[k]["matches"] - 1)
+                            player_data[k]["losses"] = max(0, player_data[k]["losses"] - 1)
 
     cs_map = calculate_player_conceded_and_clean_sheets(matches) if matches else {}
     records: Dict[str, PlayerAggregateRecord] = {}
@@ -1931,6 +1946,9 @@ def assign_roster_positions(
     return positions
 
 
+CARD_EXCLUDED_MATCH_IDS = {"M-20261229-DBAA5D"}
+
+
 def calculate_player_card_stats(
     player_name: str,
     leaderboard_records: List[dict],
@@ -1987,17 +2005,54 @@ def calculate_player_card_stats(
     if not record:
         return None
 
-    mp = int(record.get("matches_played", 0))
-    goals = int(record.get("goals", 0))
-    assists = int(record.get("assists", 0))
-    gpg = float(record.get("gpg", 0.0))
-    apg = float(record.get("apg", 0.0))
-    gapg = float(record.get("gapg", 0.0))
-    win_rate = float(record.get("win_rate", 0.0))
-    wins = int(record.get("wins", 0))
+    # Exclude exhibition/fun matches (e.g. M-20261229-DBAA5D) from card OVR, face attributes, and goals conceded
+    card_matches = [m for m in matches if m.match_id not in CARD_EXCLUDED_MATCH_IDS]
+    card_records = leaderboard_records
+    card_record = record
+    if len(card_matches) != len(matches) and card_matches:
+        card_stats_list = [s for m in card_matches for s in m.player_stats]
+        card_aggs = calculate_player_aggregates(card_stats_list, matches=card_matches)
+        card_records = [
+            {
+                "player": agg.player,
+                "matches_played": agg.matches_played,
+                "goals": agg.goals,
+                "assists": agg.assists,
+                "ga": agg.ga,
+                "wins": agg.wins,
+                "losses": agg.losses,
+                "draws": agg.draws,
+                "win_rate": agg.win_rate,
+                "loss_rate": agg.loss_rate,
+                "gpg": agg.gpg,
+                "apg": agg.apg,
+                "gapg": agg.gapg,
+                "hattricks": agg.hattricks,
+                "clean_sheets": agg.clean_sheets,
+            }
+            for agg in card_aggs.values()
+        ]
+        card_record = next(
+            (
+                r
+                for r in card_records
+                if canonicalize_player_name(str(r.get("player", ""))).lower() == key
+                or str(r.get("player", "")).strip().lower() == player_name.strip().lower()
+            ),
+            record,
+        )
+
+    mp = int(card_record.get("matches_played", 0))
+    goals = int(card_record.get("goals", 0))
+    assists = int(card_record.get("assists", 0))
+    gpg = float(card_record.get("gpg", 0.0))
+    apg = float(card_record.get("apg", 0.0))
+    gapg = float(card_record.get("gapg", 0.0))
+    win_rate = float(card_record.get("win_rate", 0.0))
+    wins = int(card_record.get("wins", 0))
     if wins == 0 and win_rate > 0 and mp > 0:
         wins = int(round((win_rate / 100.0) * mp))
-    clean_sheets = int(record.get("clean_sheets", 0))
+    clean_sheets = int(card_record.get("clean_sheets", 0))
 
     # 1. Pace: Counter transition speed driven by goal contribution frequency and win rate
     pace = int(max(60, min(99, round(73.0 + gapg * 6.5 + (win_rate / 100.0) * 10.0))))
@@ -2013,12 +2068,12 @@ def calculate_player_card_stats(
     dribbling = int(max(60, min(99, round(68.0 + gapg * 7.0 + dual_threat))))
 
     # 5. Defending: Pure Hybrid (Goals Conceded + Clean Sheets) with respectful squad floor
-    cs_map = calculate_player_conceded_and_clean_sheets(matches)
+    cs_map = calculate_player_conceded_and_clean_sheets(card_matches)
     defending, goals_conceded, clean_sheets = compute_player_defending_stat(
         canonical=canonical,
-        record=record,
-        matches=matches,
-        all_records=leaderboard_records,
+        record=card_record,
+        matches=card_matches,
+        all_records=card_records,
         cs_map=cs_map,
     )
 
@@ -2029,12 +2084,12 @@ def calculate_player_card_stats(
 
     # Dynamic Dual-Anchor OVR: 50% Top-3 Mean + 50% All-6 Mean with Rookie Confidence Shield
     rating = compute_player_card_ovr(
-        record,
+        card_record,
         attributes=[pace, shooting, passing, dribbling, defending, physical],
     )
 
     # Position Assignment: Use roster-wide tactical positioning or individual fallback
-    positions_map = assign_roster_positions(leaderboard_records, matches) if leaderboard_records else {}
+    positions_map = assign_roster_positions(card_records, card_matches) if card_records else {}
     if key in positions_map:
         position = positions_map[key]
     else:
@@ -2058,11 +2113,11 @@ def calculate_player_card_stats(
         "dribbling": dribbling,
         "defending": defending,
         "physical": physical,
-        "matches_played": mp,
-        "goals": goals,
-        "assists": assists,
-        "gapg": gapg,
-        "win_rate": win_rate,
+        "matches_played": int(record.get("matches_played", mp)),
+        "goals": int(record.get("goals", goals)),
+        "assists": int(record.get("assists", assists)),
+        "gapg": float(record.get("gapg", gapg)),
+        "win_rate": float(record.get("win_rate", win_rate)),
         "goals_conceded": goals_conceded,
         "clean_sheets": clean_sheets,
         # Display only (last five results, oldest first); not used in any rating

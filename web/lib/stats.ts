@@ -55,6 +55,8 @@ export function splitMatchSides(match: MatchRecord): {
   return { home: stats, away: [] };
 }
 
+const LOSS_EXEMPT_MATCH_IDS = new Set(["M-20261229-DBAA5D"]);
+
 export function calculatePlayerAggregates(
   matches: MatchRecord[]
 ): PlayerAggregateRecord[] {
@@ -79,6 +81,12 @@ export function calculatePlayerAggregates(
     const homeKeys = new Set(home.map((p) => canonicalizePlayerName(p.player).toLowerCase()));
 
     for (const stat of match.player_stats || []) {
+      if (
+        LOSS_EXEMPT_MATCH_IDS.has(match.match_id) &&
+        (stat.result === "Loss" || stat.result === "Away Win")
+      ) {
+        continue;
+      }
       const canonical = canonicalizePlayerName(stat.player);
       const key = canonical.toLowerCase();
       if (!key) continue;
@@ -270,6 +278,12 @@ export function calculatePlayerConcededAndCleanSheets(
     );
 
     for (const stat of match.player_stats || []) {
+      if (
+        LOSS_EXEMPT_MATCH_IDS.has(match.match_id) &&
+        (stat.result === "Loss" || stat.result === "Away Win")
+      ) {
+        continue;
+      }
       const key = canonicalizePlayerName(stat.player).toLowerCase();
       if (!key) continue;
 
@@ -415,6 +429,8 @@ function computePlayerDefendingStat(
   return defending;
 }
 
+const CARD_EXCLUDED_MATCH_IDS = new Set(["M-20261229-DBAA5D"]);
+
 export function calculatePlayerCardStats(
   record: PlayerAggregateRecord,
   allRecords: PlayerAggregateRecord[] = [],
@@ -441,13 +457,24 @@ export function calculatePlayerCardStats(
     };
   }
 
-  const mp = record.matches_played;
-  const goals = record.goals;
-  const assists = record.assists;
-  const gpg = record.gpg;
-  const apg = record.apg;
-  const gapg = record.gapg;
-  const winRate = record.win_rate;
+  const cardMatches = matches.filter((m) => !CARD_EXCLUDED_MATCH_IDS.has(m.match_id));
+  let cardRecords = allRecords.length > 0 ? allRecords : [record];
+  let cardRecord = record;
+  if (cardMatches.length !== matches.length && cardMatches.length > 0) {
+    cardRecords = calculatePlayerAggregates(cardMatches);
+    cardRecord =
+      cardRecords.find(
+        (r) => canonicalizePlayerName(r.player).trim().toLowerCase() === key
+      ) || record;
+  }
+
+  const mp = cardRecord.matches_played;
+  const goals = cardRecord.goals;
+  const assists = cardRecord.assists;
+  const gpg = cardRecord.gpg;
+  const apg = cardRecord.apg;
+  const gapg = cardRecord.gapg;
+  const winRate = cardRecord.win_rate;
 
   const clamp60 = (v: number) => Math.max(60, Math.min(99, Math.round(v)));
 
@@ -457,12 +484,12 @@ export function calculatePlayerCardStats(
   const dualThreat = Math.min(gpg, 1.0) * Math.min(apg, 0.8) * 6.0;
   const dribbling = clamp60(68.0 + gapg * 7.0 + dualThreat);
 
-  const csMap = calculatePlayerConcededAndCleanSheets(matches);
+  const csMap = calculatePlayerConcededAndCleanSheets(cardMatches);
   const defending = computePlayerDefendingStat(
     canonical,
-    record,
-    matches,
-    allRecords.length > 0 ? allRecords : [record],
+    cardRecord,
+    cardMatches,
+    cardRecords,
     csMap
   );
 
@@ -511,10 +538,10 @@ export function calculatePlayerCardStats(
     dri: dribbling,
     def: defending,
     phy: physical,
-    matches: mp,
-    goals,
-    assists,
-    win_rate: winRate,
+    matches: record.matches_played,
+    goals: record.goals,
+    assists: record.assists,
+    win_rate: record.win_rate,
   };
 }
 
