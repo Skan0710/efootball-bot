@@ -144,15 +144,6 @@ def calculate_player_aggregates(
     return records
 
 
-def get_player_record(
-    player_name: str, aggregates: Dict[str, PlayerAggregateRecord]
-) -> Optional[PlayerAggregateRecord]:
-    """Performs case-insensitive lookup of a player's career record."""
-    canonical = canonicalize_player_name(player_name)
-    normalized = canonical.strip().lower()
-    return aggregates.get(normalized) or aggregates.get(player_name.strip().lower())
-
-
 def get_leaderboard(
     aggregates: Dict[str, PlayerAggregateRecord],
     category: LeaderboardCategory | str,
@@ -236,13 +227,6 @@ def get_leaderboard(
         records.sort(key=lambda r: (r.goals, r.assists), reverse=True)
 
     return records
-
-
-def get_all_teammates(
-    aggregates: Dict[str, PlayerAggregateRecord],
-) -> List[PlayerAggregateRecord]:
-    """Returns all registered players sorted alphabetically by name."""
-    return sorted(aggregates.values(), key=lambda r: r.player.lower())
 
 
 def parse_match_datetime(date_str: str) -> Optional[datetime]:
@@ -567,9 +551,6 @@ def extract_match_team_leaders(match: MatchRecord) -> Tuple[Optional[str], Optio
 
 
 LEADER_START_MATCH_ID: Optional[str] = "M-20261119-8723FE"
-DEFAULT_LEADER_START_MATCH_ID = LEADER_START_MATCH_ID
-
-
 def filter_matches_from_leader_start(
     matches: List[MatchRecord],
     start_match_id: Optional[str] = LEADER_START_MATCH_ID,
@@ -761,24 +742,6 @@ def calculate_captain_head_to_head(
         "c2_win_rate": c2_wr,
         "clashes": clashes,
     }
-
-
-def compute_player_rating(record: dict | PlayerAggregateRecord) -> float:
-    """Computes a balanced historical skill rating from Win%, GAPG, and GPG."""
-    if isinstance(record, dict):
-        mp = int(record.get("matches_played", 0))
-        wr = float(record.get("win_rate", 0.0))
-        gapg = float(record.get("gapg", 0.0))
-        gpg = float(record.get("gpg", 0.0))
-    else:
-        mp = record.matches_played
-        wr = record.win_rate
-        gapg = record.gapg
-        gpg = record.gpg
-
-    if mp <= 0:
-        return 0.0
-    return round(0.4 * wr + 15.0 * gapg + 5.0 * gpg, 2)
 
 
 def compute_player_card_ovr(
@@ -1564,10 +1527,6 @@ def calculate_match_motm_and_milestones(
         "motm": motm,
         "milestones": milestones,
     }
-
-
-LEGAL_OUTFIELD_POSITIONS = {"LB", "CB", "RB", "CDM", "CM", "CAM", "LW", "ST", "RW"}
-LEGAL_POSITIONS = {"GK"} | LEGAL_OUTFIELD_POSITIONS
 
 
 def _assign_individual_position(

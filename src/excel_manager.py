@@ -14,7 +14,7 @@ import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -141,7 +141,7 @@ class ExcelManager:
                     self._format_header(ws_ldr, LEADERS_HEADERS)
 
                 self._sync_recalculate_all_sheets(wb)
-                wb.save(self.workbook_path)
+                self._save_workbook(wb)
             finally:
                 wb.close()
         except PermissionError:
@@ -167,6 +167,18 @@ class ExcelManager:
             col_letter = get_column_letter(col_idx)
             ws.column_dimensions[col_letter].width = max(len(header) + 5, 14)
 
+    def _save_workbook(self, wb: openpyxl.Workbook) -> None:
+        """Writes to a temporary file, then swaps it in, so a crash can't leave a half-written workbook.
+
+        Raises PermissionError, as before, when the workbook is open in Excel.
+        """
+        temp = self.workbook_path.with_name(f"{self.workbook_path.name}.tmp")
+        try:
+            wb.save(temp)
+            os.replace(temp, self.workbook_path)
+        finally:
+            temp.unlink(missing_ok=True)
+
     def create_backup(self, backup_dir: Optional[Path] = None) -> Optional[Path]:
         """Creates a timestamped backup of the current workbook."""
         if not self.workbook_path.exists():
@@ -175,7 +187,7 @@ class ExcelManager:
         dest_dir = backup_dir or (self.workbook_path.parent / "backups")
         dest_dir.mkdir(parents=True, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         backup_file = dest_dir / f"{self.workbook_path.stem}_{timestamp}.xlsx"
         try:
             shutil.copy2(self.workbook_path, backup_file)
@@ -219,17 +231,22 @@ class ExcelManager:
         legacy_player_map: Dict[str, List[PlayerStat]] = {}
         if SHEET_PLAYER_STATS in wb.sheetnames:
             ws_p_old = wb[SHEET_PLAYER_STATS]
-            for row in ws_p_old.iter_rows(min_row=2, values_only=True):
+            header = [str(cell.value or "").strip() for cell in ws_p_old[1]]
+            # Only the old one-row-per-match layout can restore a match. Today's sheet holds
+            # career totals, which would be written into a match as if scored in that game.
+            per_match = "Goals" in header and "Assists" in header and "MatchesPlayed" not in header
+            goals_col = header.index("Goals") if per_match else 0
+            assists_col = header.index("Assists") if per_match else 0
+            for row in ws_p_old.iter_rows(min_row=2, values_only=True) if per_match else ():
                 if not row or not row[0]:
                     continue
                 old_m_id = str(row[0]).strip()
                 p_name = canonicalize_player_name(str(row[1]).strip() if len(row) > 1 and row[1] else "")
                 if not p_name or p_name.lower() in ("unknown", "player", ""):
                     continue
-                # Support both new (col 4 goals, col 5 assists) and legacy (col 3 goals, col 4 assists)
                 try:
-                    g = int(row[3]) if len(row) > 3 and row[3] is not None else 0
-                    a = int(row[4]) if len(row) > 4 and row[4] is not None else 0
+                    g = int(row[goals_col]) if row[goals_col] is not None else 0
+                    a = int(row[assists_col]) if row[assists_col] is not None else 0
                 except (ValueError, TypeError):
                     g = 0
                     a = 0
@@ -499,7 +516,7 @@ class ExcelManager:
             # Auto-recalculate PlayerStats (clubbed) & Leaderboard (12 columns)
             self._sync_recalculate_all_sheets(wb)
 
-            wb.save(self.workbook_path)
+            self._save_workbook(wb)
             LOGGER.info("Saved match %s and auto-recalculated stats", match.match_id)
             return match
         finally:
@@ -546,7 +563,7 @@ class ExcelManager:
             ws_matches.cell(row=target_row, column=7, value=p_json)
 
             self._sync_recalculate_all_sheets(wb)
-            wb.save(self.workbook_path)
+            self._save_workbook(wb)
             LOGGER.info("Updated match %s and auto-recalculated all sheets", match.match_id)
             return True
         finally:
@@ -582,7 +599,7 @@ class ExcelManager:
             # Auto-recalculate all sheets immediately from remaining matches!
             self._sync_recalculate_all_sheets(wb)
 
-            wb.save(self.workbook_path)
+            self._save_workbook(wb)
             LOGGER.info("Deleted match %s and auto-recalculated all sheets", match_id)
             return True
         finally:
@@ -622,7 +639,7 @@ class ExcelManager:
                 if ws_ldr.max_row > 1:
                     ws_ldr.delete_rows(2, ws_ldr.max_row)
 
-            wb.save(self.workbook_path)
+            self._save_workbook(wb)
             LOGGER.info("Deleted all %d matches from workbook.", match_count)
             return match_count
         finally:
@@ -827,64 +844,12 @@ class ExcelManager:
         finally:
             wb.close()
 
-    async def get_team_leaders_from_sheet(self) -> List[dict]:
-        """Returns the sorted team leaders records from the TeamLeaders sheet."""
-        async with self._lock:
-            return self._sync_get_team_leaders_from_sheet()
-
-    def _sync_get_team_leaders_from_sheet(self) -> List[dict]:
-        if not self.workbook_path.exists():
-            return []
-        wb = openpyxl.load_workbook(self.workbook_path, data_only=True)
-        try:
-            if SHEET_LEADERS not in wb.sheetnames:
-                return []
-            ws = wb[SHEET_LEADERS]
-            records: List[dict] = []
-            for r in range(2, ws.max_row + 1):
-                p_val = ws.cell(row=r, column=1).value
-                if not p_val:
-                    continue
-                player = str(p_val).strip()
-
-                def _safe_int(c: int) -> int:
-                    val = ws.cell(row=r, column=c).value
-                    try:
-                        return int(float(val)) if val is not None else 0
-                    except (ValueError, TypeError):
-                        return 0
-
-                def _safe_float(c: int) -> float:
-                    val = ws.cell(row=r, column=c).value
-                    try:
-                        return float(val) if val is not None else 0.0
-                    except (ValueError, TypeError):
-                        return 0.0
-
-                wins = _safe_int(2)
-                matches_led = _safe_int(3)
-                losses = _safe_int(4)
-                draws = _safe_int(5)
-                win_rate = _safe_float(6)
-
-                records.append({
-                    "player": player,
-                    "wins": wins,
-                    "matches_led": matches_led,
-                    "losses": losses,
-                    "draws": draws,
-                    "win_rate": win_rate,
-                })
-            return records
-        finally:
-            wb.close()
-
     async def update_leaderboard_sheet(self, aggregates: List[PlayerAggregateRecord]) -> None:
         """Legacy helper maintained for backward compatibility."""
         async with self._lock:
             wb = openpyxl.load_workbook(self.workbook_path)
             try:
                 self._sync_recalculate_all_sheets(wb)
-                wb.save(self.workbook_path)
+                self._save_workbook(wb)
             finally:
                 wb.close()

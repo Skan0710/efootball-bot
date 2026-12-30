@@ -69,6 +69,7 @@ class PunditReview:
     keane_roast: str
     locker_room_banter: str
     is_ai_generated: bool = True
+    signature: str = ""  # what was reviewed, so an edited match gets a fresh review
 
 
 def _rule_based_fallback_review(match: MatchRecord, scoreline: str) -> PunditReview:
@@ -170,12 +171,15 @@ async def generate_pundit_review(
     timeout_seconds: float = 15.0,
 ) -> PunditReview:
     """Generates or retrieves cached pundit commentary for a match record."""
-    if match.match_id in PUNDIT_CACHE:
-        return PUNDIT_CACHE[match.match_id]
+    signature = repr((scoreline, [(p.player, p.goals, p.assists, p.result.value) for p in match.player_stats]))
+    cached = PUNDIT_CACHE.get(match.match_id)
+    if cached and cached.signature in ("", signature):
+        return cached
 
     resolved_keys = resolve_api_keys(api_key)
     if not resolved_keys:
         review = _rule_based_fallback_review(match, scoreline)
+        review.signature = signature
         PUNDIT_CACHE[match.match_id] = review
         return review
 
@@ -296,6 +300,7 @@ async def generate_pundit_review(
                     keane_roast=keane,
                     locker_room_banter=locker,
                     is_ai_generated=True,
+                    signature=signature,
                 )
                 PUNDIT_CACHE[match.match_id] = review
                 return review
@@ -304,6 +309,7 @@ async def generate_pundit_review(
 
     # Fallback if AI generation failed or gave unexpected structure
     review = _rule_based_fallback_review(match, scoreline)
+    review.signature = signature
     PUNDIT_CACHE[match.match_id] = review
     return review
 

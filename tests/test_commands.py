@@ -11,8 +11,8 @@ from bot import EFootballBot
 from commands_handler import (
     EditStatsModal,
     MatchPreviewView,
-    build_help_embed,
-    build_individual_record_embed,
+    build_help_page_embed,
+    build_individual_record_page_embed,
     build_match_highlights_embed,
     check_guild_and_channel,
     extract_match_teams_and_scores,
@@ -95,6 +95,13 @@ def test_command_registration_names(test_config: BotConfig, tmp_path: Path) -> N
         "goal-of-the-week",
         "onthisday",
         "ask",
+        "who-beats-who",
+        "clutch",
+        "race",
+        "awards",
+        "year-review",
+        "add-player",
+        "alias",
         "Reply as Bot",
     }
     assert registered_names == expected_commands
@@ -1320,11 +1327,12 @@ async def test_edit_match_command_and_modal(test_config: BotConfig) -> None:
 
     inter_sub = MagicMock(spec=discord.Interaction)
     inter_sub.response = MagicMock()
-    inter_sub.response.send_message = AsyncMock()
+    inter_sub.response.defer = AsyncMock()
+    inter_sub.followup.send = AsyncMock()
     await modal.on_submit(inter_sub)
 
-    inter_sub.response.send_message.assert_called_once()
-    upd_embed = inter_sub.response.send_message.call_args[1]["embed"]
+    inter_sub.followup.send.assert_called_once()
+    upd_embed = inter_sub.followup.send.call_args[1]["embed"]
     assert "Match Updated — M-EDIT-1" in upd_embed.title
 
     updated_rec = await bot.excel_manager.get_match("M-EDIT-1")
@@ -2001,7 +2009,7 @@ async def test_add_match_roster_filter_minimum_and_equal_teams(tmp_path: Path) -
 def test_build_help_embed_overview_and_categories() -> None:
     """Verifies that the help embed generates correctly with 5-command pages and filtering."""
     # Overview (all) page 1
-    embed_all = build_help_embed("all")
+    embed_all = build_help_page_embed(page_index=0, page_size=5, category="all")
     assert "Command Guide" in embed_all.title
     assert len(embed_all.fields) == 1
     # 5 commands per page
@@ -2019,7 +2027,7 @@ def test_build_help_embed_overview_and_categories() -> None:
         ("tactics", "/fair-teams"),
         ("utility", "/help"),
     ]:
-        embed_cat = build_help_embed(cat_key)
+        embed_cat = build_help_page_embed(page_index=0, page_size=5, category=cat_key)
         assert "Command Guide" in embed_cat.title
         assert len(embed_cat.fields) == 1
         assert "of 40)" not in embed_cat.fields[0].name
@@ -2046,7 +2054,7 @@ def test_build_individual_record_embed() -> None:
     )
 
     player_matches = [(m1, m1.player_stats[0]), (m2, m2.player_stats[0])]
-    embed = build_individual_record_embed("Son", player_matches)
+    embed = build_individual_record_page_embed("Son", list(reversed(player_matches)), page_index=0, page_size=5)
 
     assert "Match History — Son" in embed.title
     career_val = embed.fields[0].value

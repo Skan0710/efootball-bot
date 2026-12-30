@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
 from enum import Enum
 import re
 from typing import Dict, List, Optional
@@ -65,6 +64,25 @@ PLAYER_CANONICAL_MAP: Dict[str, str] = {
 }
 
 
+# Players and nicknames added with /add-player and /alias (cleaned nickname -> player)
+CUSTOM_ALIASES: Dict[str, str] = {}
+
+
+def clean_name_key(name: str) -> str:
+    """The form names are compared in: letters and digits only, lowercase."""
+    return re.sub(r"[^a-zA-Z0-9]", "", name or "").lower()
+
+
+def exact_player_for(name: str) -> Optional[str]:
+    """The registered player this exact name or nickname belongs to, without any guessing."""
+    key = clean_name_key(name)
+    return PLAYER_CANONICAL_MAP.get(key) or CUSTOM_ALIASES.get(key)
+
+
+def registered_players() -> List[str]:
+    return sorted(set(PLAYER_CANONICAL_MAP.values()) | set(CUSTOM_ALIASES.values()), key=str.lower)
+
+
 def canonicalize_player_name(name: str) -> str:
     """Maps player name variants and OCR artifacts to canonical registered player names.
 
@@ -76,10 +94,11 @@ def canonicalize_player_name(name: str) -> str:
         return ""
 
     raw = name.strip()
-    clean = re.sub(r"[^a-zA-Z0-9]", "", raw).lower()
+    clean = clean_name_key(raw)
 
-    if clean in PLAYER_CANONICAL_MAP:
-        return PLAYER_CANONICAL_MAP[clean]
+    registered = exact_player_for(raw)
+    if registered:
+        return registered
 
     # Prefix / stem checks for OCR variations and noise
     if "ashy" in clean:

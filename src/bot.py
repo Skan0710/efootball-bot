@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -22,6 +23,7 @@ from discord.ext import commands, tasks
 from commands_handler import register_commands
 from config import BotConfig, load_config, setup_logging
 from engagement_commands import register_engagement_commands, run_engagement_automation
+from insight_commands import register_insight_commands, run_insight_automation
 from excel_manager import ExcelManager
 
 LOGGER = logging.getLogger("efootball_bot.bot")
@@ -48,6 +50,7 @@ class EFootballBot(commands.Bot):
 
         register_commands(self.tree, self.bot_config, self.excel_manager)
         register_engagement_commands(self.tree, self.bot_config, self.excel_manager)
+        register_insight_commands(self.tree, self.bot_config, self.excel_manager)
 
         # Configure tree error handler
         self.tree.on_error = self.on_tree_error
@@ -163,7 +166,9 @@ class EFootballBot(commands.Bot):
             totw_card = calculate_special_card_stats(winner["player"], records, all_matches, card_type="TOTW")
 
             card_file: Optional[discord.File] = None
-            card_filename = f"totw_{winner['player'].lower()}_card.gif"
+            # Discord renames files with spaces, which would break the attachment:// link
+            slug = re.sub(r"[^a-z0-9_-]", "", winner["player"].lower()) or "player"
+            card_filename = f"totw_{slug}_card.gif"
             if totw_card:
                 try:
                     # Animated reveal; a still card if the animation can't be made
@@ -226,9 +231,10 @@ class EFootballBot(commands.Bot):
 
     @tasks.loop(hours=1)
     async def engagement_task(self) -> None:
-        """Hourly: crown season champions, announce Goal of the Week, post On This Day."""
+        """Hourly: season champions, Goal of the Week, On This Day, monthly awards, year review."""
         async with self._engagement_lock:
             await run_engagement_automation(self)
+            await run_insight_automation(self)
 
     @engagement_task.before_loop
     async def before_engagement_task(self) -> None:
@@ -244,11 +250,6 @@ class EFootballBot(commands.Bot):
             )
             # Announce completed POTW the moment the bot is on
             await self.check_and_announce_potw()
-
-    async def check_and_announce_code_update(self) -> bool:
-        """Code update announcements are permanently disabled."""
-        return False
-
 
 def build_bot(config: Optional[BotConfig] = None) -> EFootballBot:
     """Factory creating an EFootballBot instance configured with application settings."""

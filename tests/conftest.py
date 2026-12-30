@@ -5,7 +5,16 @@ from pathlib import Path
 import pytest
 
 import commands_handler
+from models import CUSTOM_ALIASES
 from predictions_manager import PredictionsManager
+
+
+@pytest.fixture(autouse=True)
+def isolated_roster():
+    """Players and nicknames added by one test must not leak into the next."""
+    CUSTOM_ALIASES.clear()
+    yield
+    CUSTOM_ALIASES.clear()
 
 
 @pytest.fixture(autouse=True)

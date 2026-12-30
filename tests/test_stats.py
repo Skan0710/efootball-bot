@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from models import LeaderboardCategory, MatchRecord, MatchResult, PlayerAggregateRecord, PlayerStat
+from models import canonicalize_player_name
 from stats import (
     calculate_best_teams,
     calculate_hall_of_fame,
@@ -18,10 +19,13 @@ from stats import (
     calculate_potw_rankings,
     detect_hall_of_fame_overwrites,
     generate_fair_teams,
-    get_all_teammates,
     get_leaderboard,
-    get_player_record,
 )
+
+
+def get_player_record(name, aggregates):
+    """Looks a player up by any alias or capitalisation."""
+    return aggregates.get(canonicalize_player_name(name).lower()) or aggregates.get(name.strip().lower())
 
 
 def test_player_aggregate_zero_matches() -> None:
@@ -153,21 +157,7 @@ def test_empty_aggregates() -> None:
     """Verifies handling empty dataset gracefully."""
     empty_dict = {}
     assert get_leaderboard(empty_dict, LeaderboardCategory.GOALS) == []
-    assert get_all_teammates(empty_dict) == []
     assert get_player_record("Anyone", empty_dict) is None
-
-
-def test_get_all_teammates_alphabetical() -> None:
-    """Verifies teammate list is sorted alphabetically by name."""
-    raw_stats = [
-        PlayerStat(player="Zack", goals=1, assists=0, result=MatchResult.WIN),
-        PlayerStat(player="Alice", goals=2, assists=1, result=MatchResult.WIN),
-        PlayerStat(player="Bob", goals=0, assists=3, result=MatchResult.WIN),
-    ]
-    aggregates = calculate_player_aggregates(raw_stats)
-    teammates = get_all_teammates(aggregates)
-    names = [t.player for t in teammates]
-    assert names == ["Alice", "Bob", "Zack"]
 
 
 def test_player_name_canonicalization() -> None:
@@ -1238,7 +1228,7 @@ def test_fair_teams_captain_balancing() -> None:
 def test_filter_matches_from_leader_start() -> None:
     """Verifies that matches preceding the leader start match ID are excluded from leader tracking."""
     from stats import (
-        DEFAULT_LEADER_START_MATCH_ID,
+        LEADER_START_MATCH_ID,
         calculate_team_leader_aggregates,
         filter_matches_from_leader_start,
     )

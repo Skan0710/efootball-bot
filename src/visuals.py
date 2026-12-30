@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import io
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from models import MatchRecord, MatchResult, PlayerStat, canonicalize_player_name
+from models import MatchRecord, MatchResult, PlayerStat, canonicalize_player_name, parse_players_from_team_param
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -597,13 +598,18 @@ def _wrapped_slides(w: dict) -> List[Tuple[str, str, List[str]]]:
 
 def render_wrapped_gif(wrapped: dict) -> io.BytesIO:
     """Animated slideshow of a player's season, one stat per slide."""
+    slides = _wrapped_slides(wrapped)
+    return render_slideshow_gif(slides, [str(wrapped["player"])] + [None] * (len(slides) - 1))
+
+
+def render_slideshow_gif(slides: List[Tuple[str, str, List[str]]], photos: List[Optional[str]]) -> io.BytesIO:
+    """(kicker, headline, detail lines) slides; `photos` names the player pictured on each, or None."""
     size = (540, 540)
     font_kicker = _load_font(24, bold=True)
     font_detail = _load_font(24, bold=False)
     frames: List[Image.Image] = []
     durations: List[int] = []
     black = Image.new("RGB", size, (0, 0, 0))
-    slides = _wrapped_slides(wrapped)
 
     for idx, (kicker, headline, details) in enumerate(slides):
         top, bottom, accent = WRAPPED_PALETTES[idx % len(WRAPPED_PALETTES)]
@@ -614,8 +620,8 @@ def render_wrapped_gif(wrapped: dict) -> io.BytesIO:
         draw.ellipse([(size[0] - 220, -120), (size[0] + 80, 180)], fill=_lerp_color(top, accent, 0.35))
 
         y = 150
-        if idx == 0:
-            pfp_path = _find_player_pfp(str(wrapped["player"]))
+        if photos[idx]:
+            pfp_path = _find_player_pfp(photos[idx])
             if pfp_path:
                 try:
                     with Image.open(pfp_path) as img:
@@ -803,7 +809,16 @@ def render_match_summary_card(
     draw.line([(35, 158), (width - 35, 158)], fill=(38, 48, 78), width=1)
 
     # Home and Away Player Performance lists
-    home_players = [p for p in match.player_stats if p.result in (MatchResult.WIN, MatchResult.HOME_WIN)] if result in (MatchResult.HOME_WIN, MatchResult.WIN) else [p for p in match.player_stats if p.result in (MatchResult.LOSS, MatchResult.AWAY_WIN)]
+    if result == MatchResult.DRAW:
+        # Nobody won, so sides come from the team name; failing that, home players are recorded first
+        named = {n.lower() for n in parse_players_from_team_param(home_team)}
+        home_players = [p for p in match.player_stats if p.player.lower() in named]
+        if not home_players:
+            home_players = match.player_stats[: len(match.player_stats) // 2]
+    elif result in (MatchResult.HOME_WIN, MatchResult.WIN):
+        home_players = [p for p in match.player_stats if p.result in (MatchResult.WIN, MatchResult.HOME_WIN)]
+    else:
+        home_players = [p for p in match.player_stats if p.result in (MatchResult.LOSS, MatchResult.AWAY_WIN)]
     away_players = [p for p in match.player_stats if p not in home_players]
 
     font_stat = _load_font(14, bold=False)
@@ -850,7 +865,8 @@ def render_match_summary_card(
 
 def render_tierlist_card(tiers: Dict[str, List[dict]]) -> io.BytesIO:
     """Renders an S/A/B/C tier list graphic of server players."""
-    width, height = 780, 520
+    widest_tier = max((len(members) for members in tiers.values()), default=0)
+    width, height = max(780, 122 + 88 * widest_tier + 30), 520
     bg = (16, 20, 34)
     panel = (24, 30, 50)
 
@@ -887,7 +903,7 @@ def render_tierlist_card(tiers: Dict[str, List[dict]]) -> io.BytesIO:
             continue
 
         item_x = 30 + box_w + 24
-        for m in members[:6]:
+        for m in members:
             pfp_path = _find_player_pfp(m["player"])
             cx, cy = item_x + 22, y + 34
             draw.rounded_rectangle([(cx - 20, cy - 20), (cx + 20, cy + 20)], radius=6, fill=(34, 44, 70), outline=col, width=2)
@@ -1262,3 +1278,161 @@ def render_squad_pitch(lineup: dict, title: str = "SERVER STARTING LINEUP") -> i
     img.save(out, format="PNG")
     out.seek(0)
     return out
+
+
+def _png_bytes(img: Image.Image) -> io.BytesIO:
+    out = io.BytesIO()
+    img.save(out, format="PNG")
+    out.seek(0)
+    return out
+
+
+def _fit_text(draw: ImageDraw.ImageDraw, text: str, size: int, max_width: int, bold: bool = True):
+    """The largest font up to `size` at which the text fits the width."""
+    font = _load_font(size, bold=bold)
+    while draw.textlength(text, font=font) > max_width and size > 9:
+        size -= 1
+        font = _load_font(size, bold=bold)
+    return font
+
+
+def render_matchup_grid(grid: dict) -> io.BytesIO:
+    """Table of every player's record against every opponent: rows are 'me', columns 'them'."""
+    players, cells = grid["players"], grid["cells"]
+    cell_w, cell_h, label_w, top_h = 86, 58, 140, 130
+    width = label_w + cell_w * len(players) + 20
+    width = max(width, 620)
+    height = top_h + cell_h * len(players) + 20
+    img = Image.new("RGB", (width, height), (18, 22, 36))
+    draw = ImageDraw.Draw(img)
+    white, muted, panel = (240, 244, 252), (150, 162, 190), (30, 37, 58)
+
+    draw.text((20, 18), "WHO BEATS WHO", font=_load_font(30, bold=True), fill=white)
+    draw.text(
+        (20, 58),
+        "Read across: the row player's wins-losses against the column player (+D = draws)",
+        font=_fit_text(draw, "Read across: the row player's wins-losses against the column player (+D = draws)", 16, width - 40, False),
+        fill=muted,
+    )
+
+    for i, name in enumerate(players):
+        x = label_w + i * cell_w + cell_w // 2
+        draw.text((x, top_h - 20), name, font=_fit_text(draw, name, 16, cell_w - 8), fill=white, anchor="mm")
+        y = top_h + i * cell_h + cell_h // 2
+        draw.text((label_w - 12, y), name, font=_fit_text(draw, name, 18, label_w - 24), fill=white, anchor="rm")
+
+    for row, me in enumerate(players):
+        for col, opp in enumerate(players):
+            x0, y0 = label_w + col * cell_w, top_h + row * cell_h
+            box = [(x0 + 2, y0 + 2), (x0 + cell_w - 3, y0 + cell_h - 3)]
+            record = cells.get((me, opp))
+            if me == opp:
+                draw.rounded_rectangle(box, radius=8, fill=(12, 15, 25))
+                continue
+            if not record:
+                draw.rounded_rectangle(box, radius=8, fill=panel)
+                draw.text((x0 + cell_w // 2, y0 + cell_h // 2), "-", font=_load_font(16), fill=(80, 90, 116), anchor="mm")
+                continue
+            wins, draws, losses = record
+            decided = wins + losses
+            share = wins / decided if decided else 0.5
+            edge = (34, 160, 90) if share >= 0.5 else (200, 62, 70)
+            # Fewer matches, fainter colour: one lucky win shouldn't look like dominance
+            strength = abs(share - 0.5) * 2 * min(1.0, (decided + 1) / 6)
+            draw.rounded_rectangle(box, radius=8, fill=_lerp_color((58, 66, 92), edge, strength))
+            y_mid = y0 + cell_h // 2 - (7 if draws else 0)
+            draw.text((x0 + cell_w // 2, y_mid), f"{wins}-{losses}", font=_load_font(20, bold=True), fill=white, anchor="mm")
+            if draws:
+                draw.text((x0 + cell_w // 2, y_mid + 18), f"+{draws}D", font=_load_font(12), fill=(225, 228, 238), anchor="mm")
+    return _png_bytes(img)
+
+
+RACE_GOAL_COLOR = (56, 189, 248)
+RACE_ASSIST_COLOR = (250, 204, 21)
+RACE_ROWS = 8
+
+
+def render_race_gif(race: dict, stat: str = "both") -> io.BytesIO:
+    """Animated bar race of a month's goals, assists or both, one match day at a time."""
+    size = (720, 560)
+    top, row_h, bar_x, bar_max = 112, 52, 190, 460
+    days = race["days"]
+
+    def _parts(totals: Tuple[int, int]) -> Tuple[int, int]:
+        goals, assists = totals
+        return (goals if stat != "assists" else 0, assists if stat != "goals" else 0)
+
+    # Each step's standings: who sits in which row, and how long their bar is
+    steps: List[Dict[str, Tuple[float, float, float]]] = []
+    for day in days:
+        parts = {p: _parts(t) for p, t in day["totals"].items()}
+        order = sorted((p for p in parts if sum(parts[p]) > 0), key=lambda p: (-sum(parts[p]), -parts[p][0], p.lower()))
+        steps.append({p: (float(i), float(parts[p][0]), float(parts[p][1])) for i, p in enumerate(order)})
+
+    peak = max((g + a for step in steps for _, g, a in step.values()), default=1) or 1
+    what = {"goals": "GOALS", "assists": "ASSISTS"}.get(stat, "GOALS + ASSISTS")
+    title = f"{race['season_label'].upper()} RACE: {what}"
+
+    photos: Dict[str, Optional[Image.Image]] = {}
+    circle = Image.new("L", (38, 38), 0)
+    ImageDraw.Draw(circle).ellipse([(0, 0), (37, 37)], fill=255)
+
+    def _photo(name: str) -> Optional[Image.Image]:
+        if name not in photos:
+            photos[name] = None
+            path = _find_player_pfp(name)
+            if path:
+                try:
+                    with Image.open(path) as raw:
+                        photos[name] = ImageOps.fit(raw.convert("RGB"), (38, 38), Image.Resampling.LANCZOS)
+                except Exception:
+                    pass
+        return photos[name]
+
+    def _frame(rows: Dict[str, Tuple[float, float, float]], date: datetime) -> Image.Image:
+        img = Image.new("RGB", size, (18, 22, 36))
+        draw = ImageDraw.Draw(img)
+        draw.text((24, 22), title, font=_fit_text(draw, title, 28, 520), fill=(240, 244, 252))
+        draw.text((size[0] - 24, 26), f"{date:%d %b}", font=_load_font(28, bold=True), fill=(167, 139, 250), anchor="ra")
+        if stat == "both":
+            for x, color, label in ((24, RACE_GOAL_COLOR, "Goals"), (110, RACE_ASSIST_COLOR, "Assists")):
+                draw.rectangle([(x, 70), (x + 14, 84)], fill=color)
+                draw.text((x + 22, 77), label, font=_load_font(15), fill=(160, 172, 198), anchor="lm")
+
+        for name, (rank, goals, assists) in sorted(rows.items(), key=lambda kv: -kv[1][0]):
+            if rank > RACE_ROWS - 0.5:
+                continue
+            y = int(top + rank * row_h)
+            draw.text((bar_x - 56, y + 19), name, font=_fit_text(draw, name, 19, bar_x - 68), fill=(240, 244, 252), anchor="rm")
+            photo = _photo(name)
+            if photo:
+                img.paste(photo, (bar_x - 48, y), circle)
+            goal_end = bar_x + int(bar_max * goals / peak)
+            assist_end = goal_end + int(bar_max * assists / peak)
+            if goal_end > bar_x:
+                draw.rectangle([(bar_x, y + 4), (goal_end, y + 34)], fill=RACE_GOAL_COLOR)
+            if assist_end > goal_end:
+                draw.rectangle([(goal_end, y + 4), (assist_end, y + 34)], fill=RACE_ASSIST_COLOR)
+            draw.text((assist_end + 10, y + 19), str(round(goals + assists)), font=_load_font(20, bold=True), fill=(240, 244, 252), anchor="lm")
+        return img
+
+    frames: List[Image.Image] = [_frame(steps[0], days[0]["date"])]
+    durations: List[int] = [700]
+    tweens = 4
+    for i in range(1, len(steps)):
+        before, after = steps[i - 1], steps[i]
+        for t in range(1, tweens + 1):
+            f = t / tweens
+            rows = {}
+            for name, (rank, goals, assists) in after.items():
+                # Players new to the table slide up from below it
+                old_rank, old_goals, old_assists = before.get(name, (float(RACE_ROWS), 0.0, 0.0))
+                rows[name] = (
+                    old_rank + (rank - old_rank) * f,
+                    old_goals + (goals - old_goals) * f,
+                    old_assists + (assists - old_assists) * f,
+                )
+            frames.append(_frame(rows, days[i]["date"]))
+            durations.append(420 if t == tweens else 80)
+    durations[-1] = 6000
+    return _gif_bytes(frames, durations, colors=96)

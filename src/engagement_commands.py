@@ -45,7 +45,7 @@ from engagement import (
     week_key,
 )
 from excel_manager import ExcelManager
-from models import PLAYER_CANONICAL_MAP, canonicalize_player_name
+from models import canonicalize_player_name, registered_players
 from stats import calculate_player_card_stats, get_calendar_week_bounds
 from visuals import render_card_reveal_gif, render_fc27_card, render_wrapped_gif
 
@@ -74,7 +74,7 @@ def _ts(dt: datetime) -> int:
 
 def make_player_autocomplete(excel_manager: ExcelManager):
     async def _autocomplete(interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
-        names: Dict[str, str] = {n.lower(): n for n in set(PLAYER_CANONICAL_MAP.values())}
+        names: Dict[str, str] = {n.lower(): n for n in registered_players()}
         try:
             for r in await excel_manager.get_leaderboard_from_sheet():
                 p = str(r.get("player", "")).strip()

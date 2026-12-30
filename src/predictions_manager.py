@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import logging
 from pathlib import Path
 import re
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from models import MatchResult
 
@@ -30,7 +31,16 @@ class PredictionsManager:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError as exc:
+            # Set the unreadable file aside, so the next save can't overwrite the standings in it
+            corrupt = self.path.with_name(f"{self.path.stem}.corrupt-{datetime.now():%Y%m%d_%H%M%S_%f}{self.path.suffix}")
+            try:
+                self.path.replace(corrupt)
+                LOGGER.error("Predictions file could not be read (%s); kept a copy at %s", exc, corrupt)
+            except OSError:
+                LOGGER.error("Predictions file could not be read or set aside: %s", exc)
+            return {"pending": {}, "leaderboard": {}, "history": []}
+        except OSError:
             return {"pending": {}, "leaderboard": {}, "history": []}
 
     def _save_data(self, data: dict) -> None:

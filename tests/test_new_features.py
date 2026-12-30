@@ -83,7 +83,7 @@ def test_attribute_based_positions_and_wing_exclusivity() -> None:
     - 4-stat combinations (CAM, CDM)
     - Total elimination of CF, LM, RM
     """
-    from stats import assign_roster_positions, calculate_player_card_stats, LEGAL_POSITIONS
+    from stats import assign_roster_positions, calculate_player_card_stats
 
     # Roster with multiple high-attribute players competing for fullback and winger spots
     records = [
@@ -126,7 +126,7 @@ def test_attribute_based_positions_and_wing_exclusivity() -> None:
 
     # All assigned positions must belong to LEGAL_POSITIONS
     for pos in all_positions:
-        assert pos in LEGAL_POSITIONS
+        assert pos in {"GK", "LB", "CB", "RB", "CDM", "CM", "CAM", "LW", "ST", "RW"}
 
 
 def test_isolated_position_rules() -> None:
